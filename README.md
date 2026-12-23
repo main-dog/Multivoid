@@ -1,5 +1,21 @@
 # Multivoid
 
+> **Unofficial Community Port & Bugfix Fork for Voices of the Void Alpha `0.10.0_2` (`b292`)** — maintained by **[main-dog](https://github.com/main-dog/Multivoid)**.
+>
+> **Original project & license:** This fork is built directly on **[VOTV-MP/Multivoid](https://github.com/VOTV-MP/Multivoid)** by **Pelmentor** and Multivoid contributors (MIT License — see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)), using the `0.10` port branch (`0.10-combined`, commit `615e7f44`) by **[petmav/Multivoid](https://github.com/petmav/Multivoid)**. Full upstream commit history is preserved; this is an unofficial derivative fork, not affiliated with the original authors.
+>
+> **Downloads:** Grab the latest pre-built package from [main-dog/Multivoid Releases](https://github.com/main-dog/Multivoid/releases).
+>
+> **Changes on top of `petmav/Multivoid` (`0.10-combined` `615e7f44`):**
+> - **VOTV `a0.10.0_2` compatibility (`exe 0x6af4b3e1`, `pak b7b8be54...`):** updated build identity, renumbered `flashlight`/`fire` input actions, `lib_C::addHint` `duration` parameter fix, and `fingerprints_0.10.0_2.inc` (`Status: HEALTHY`, 618/625 class rows match, 69/69 any-class, 0 problem rows).
+> - **Microwave sync (`prop_microwave_C`):** host-authoritative start/timer/light/hum/turntable/ding sync for both host and clients (`MicrowaveActionIntent` / `MicrowaveState`).
+> - **Christmas / New Year & seasonal events + monster fixes:** `prop_xmastree_C`, `npc_krampus_C`, `tomtenisse_C`, `snowman_C` allowlist & client presentation, `holidayFlags` sync, `Update Season` crash fix, `npc_funguy_C` client visibility fix, and updated `a0.10.0_2` `EntryPoint` offsets (`npc_zombie_C`, `easter_hunt`, `halloweenMaster_C`).
+> - **Crypto mining frame (`prop_miner_C`) GPU-loss fix:** host-authoritative upgrade/claim sync (`MinerActionIntent` / `MinerState`), client capacity pre-check (never destroys held GPU when full), host hand verification & single-consume tracking with refund on failure/race, and stale save-record isolation (`DeclareClassOwnedElsewhere`).
+>
+> *(RU) Неофициальный порт и багфикс-форк под **Voices of the Void Alpha `0.10.0_2` (`b292`)**. Основан на оригинальном **[VOTV-MP/Multivoid](https://github.com/VOTV-MP/Multivoid)** (автор **Pelmentor**, лицензия MIT) и порте на `0.10` от **[petmav/Multivoid](https://github.com/petmav/Multivoid)** (ветка `0.10-combined`, коммит `615e7f44`). Вся история коммитов сохранена. Скачать готовую сборку можно в [Releases](https://github.com/main-dog/Multivoid/releases).*
+
+---
+
 > **Multiplayer for Voices of the Void.**
 > A mod that adds drop-in co-op to a single-player UE4.27 game —
 > **no original game files are modified**.
@@ -11,7 +27,7 @@
 |--|--|
 | **Install** | [**Multivoid on Thunderstore**](https://thunderstore.io/c/voices-of-the-void/p/Pelmentor/Multivoid/) — through r2modman or the Thunderstore Mod Manager, which set the loader up for you ([other routes](docs/install.md)) |
 | **Current build** | the newest `.zip` on the [Releases page](https://github.com/VOTV-MP/Multivoid/releases) (dev prereleases; the zip name and the in-game banner carry the identity) |
-| **Game target** | Voices of the Void Alpha **0.10.0** |
+| **Game target** | Voices of the Void Alpha **0.10.0_2** |
 | **Status** | Alpha — dev prereleases published for testing; no stable release yet |
 | **Players** | up to **8** (host + 7) |
 | **Platform** | Windows · UE4.27 · LAN + Internet |
@@ -54,7 +70,7 @@ with its own signatures, drives the game's own classes and functions through ref
 where reflection cannot see. No asset edits, no repacked paks.
 
 Transport is GameNetworkingSockets: 13 unreliable pose and state streams, a voice stream beside
-them, and one reliable ordered channel whose payloads are 235 message kinds. Each machine's engine
+them, and one reliable ordered channel whose payloads are 239 message kinds. Each machine's engine
 re-derives animation, physics and rendering from the streamed state. The host is authoritative for
 world state, randomness and NPC simulation; a client acts by naming an intent that the host
 performs.
