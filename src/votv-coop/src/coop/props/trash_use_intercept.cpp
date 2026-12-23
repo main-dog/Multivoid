@@ -51,7 +51,7 @@ namespace PT = coop::prop_element_tracker;
 // The "use" action has three delegate bindings: _37 = IE_Pressed (the grab press intercepted), _34 = a
 // second IE_Pressed, _38 = IE_Released; all three reach useAction's `use_deny`, so the client suppresses
 // the deny on the two extra seams too (a side-effect-free cancel; _37 stays the sole intent sender). The
-// fire action has two (_58 press, _59 release). The ordinals are recook-fragile: the census names a
+// fire action has two (_61 press, _62 release). The ordinals are recook-fragile: the census names a
 // renumbering as a row gone.
 UE_FACT_FN(kRowUseEvt41, "trash_use_intercept", L"mainPlayer_C",
            L"InpActEvt_use_K2Node_InputActionEvent_37", Declared);
@@ -59,10 +59,10 @@ UE_FACT_FN(kRowUseEvt38, "trash_use_intercept", L"mainPlayer_C",
            L"InpActEvt_use_K2Node_InputActionEvent_34", Declared);
 UE_FACT_FN(kRowUseEvt42, "trash_use_intercept", L"mainPlayer_C",
            L"InpActEvt_use_K2Node_InputActionEvent_38", Declared);
-UE_FACT_FN(kRowFireEvt58, "trash_use_intercept", L"mainPlayer_C",
-           L"InpActEvt_fire_K2Node_InputActionEvent_58", Declared);
-UE_FACT_FN(kRowFireEvt59, "trash_use_intercept", L"mainPlayer_C",
-           L"InpActEvt_fire_K2Node_InputActionEvent_59", Declared);
+UE_FACT_FN(kRowFireEvt61, "trash_use_intercept", L"mainPlayer_C",
+           L"InpActEvt_fire_K2Node_InputActionEvent_61", Declared);
+UE_FACT_FN(kRowFireEvt62, "trash_use_intercept", L"mainPlayer_C",
+           L"InpActEvt_fire_K2Node_InputActionEvent_62", Declared);
 
 // The cached session: the PRE callbacks are param-less UFunction hooks, so they read a cached
 // pointer. Set by Install, cleared by OnDisconnect, read on the game thread;
@@ -305,7 +305,7 @@ void Install(coop::net::Session* session) {
     // intent's optimistic carry-clear mean only the edge that finds a live carry acts.
     // Best-effort.
     int fireObs = 0;
-    for (const ue_wrap::facts::Function* fireRow : { &kRowFireEvt58, &kRowFireEvt59 }) {
+    for (const ue_wrap::facts::Function* fireRow : { &kRowFireEvt61, &kRowFireEvt62 }) {
         const ue_wrap::facts::Resolved ff = ue_wrap::facts::Resolve(*fireRow);
         if (ff && GT::RegisterPreObserver(ff, &OnFirePre)) ++fireObs;
     }

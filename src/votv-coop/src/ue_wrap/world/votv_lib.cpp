@@ -81,9 +81,12 @@ bool AddHint(const std::wstring& text, uint8_t type, void* worldContext) {
     if (!ue_wrap::ftext_utils::MintFText(text.c_str(), ftext)) return false;
     ue_wrap::ParamFrame f(fn);
     // `debug` is false, as every caller in the game passes it (lib.cpp's addHint returns at once for a true one
-    // outside the editor).
+    // outside the editor). 0.10.0_2 added `duration` (1480/1481 callers pass 10.0 s); without it the hint's
+    // Delay(0) removes it at once.
+    const bool hasDur = f.ParamOffset(L"duration") >= 0;
     return f.valid() && f.SetRaw(L"InText", ftext, ue_wrap::ftext_utils::kFTextSize) &&
            f.Set<uint8_t>(L"type", type) && f.Set<bool>(L"debug", false) &&
+           (!hasDur || f.Set<float>(L"duration", 10.0f)) &&
            f.Set<void*>(L"__WorldContext", worldContext) && ue_wrap::Call(g_libCdo.Raw(), f);
 }
 

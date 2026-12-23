@@ -37,7 +37,7 @@ namespace GT = ue_wrap::game_thread;
 
 // The flashlight: `updateFlashlight` is BP-inlined into `Flashlight Update` and never dispatches through
 // ProcessEvent, so a POST observer is registered on both; the outer name has a literal space and the
-// FName lookup matches that exact string. The F input events (_48 press, _49 release; recook-fragile
+// FName lookup matches that exact string. The F input events (_49 press, _50 release; recook-fragile
 // ordinals) are always dispatched as UFunctions; both are observed and the sender dedups on last-sent
 // state. timerHoldFlashlight fires when F is held long enough to switch the beam mode (spread <->
 // focused); its body mutates `flashlightMode` and light_R's cone and intensity, which a POST observer
@@ -45,9 +45,9 @@ namespace GT = ue_wrap::game_thread;
 UE_FACT_FN(kRowUpdateFlashlight, "item_activate", L"mainPlayer_C", L"updateFlashlight", Declared);
 UE_FACT_FN(kRowFlashlightUpdate, "item_activate", L"mainPlayer_C", L"Flashlight Update", Declared);
 UE_FACT_FN(kRowFlashlightInput13, "item_activate", L"mainPlayer_C",
-           L"InpActEvt_flashlight_K2Node_InputActionEvent_48", Declared);
-UE_FACT_FN(kRowFlashlightInput14, "item_activate", L"mainPlayer_C",
            L"InpActEvt_flashlight_K2Node_InputActionEvent_49", Declared);
+UE_FACT_FN(kRowFlashlightInput14, "item_activate", L"mainPlayer_C",
+           L"InpActEvt_flashlight_K2Node_InputActionEvent_50", Declared);
 UE_FACT_FN(kRowTimerHoldFlashlight, "item_activate", L"mainPlayer_C", L"timerHoldFlashlight", Declared);
 
 bool g_installed = false;
@@ -179,8 +179,8 @@ void OnUpdateFlashlightPost(void* self, void* function, void* /*params*/) {
     const char* which =
         (function == g_flashlightUpdateFn)     ? "Flashlight_Update" :
         (function == g_updateFlashlightFn)     ? "updateFlashlight"  :
-        (function == g_flashlightInput13Fn)    ? "InpActEvt_48"      :
-        (function == g_flashlightInput14Fn)    ? "InpActEvt_49"      :
+        (function == g_flashlightInput13Fn)    ? "InpActEvt_49"      :
+        (function == g_flashlightInput14Fn)    ? "InpActEvt_50"      :
         (function == g_timerHoldFlashlightFn)  ? "timerHoldFlashlight" :
         "<unknown>";
 
@@ -393,7 +393,7 @@ void Install(coop::net::Session* session) {
     g_flashlightClassHash = HashClassName(L"prop_equipment_flashlight_C");
     g_installed = true;
     UE_LOGI("flashlight: %d POST observer(s) installed (updateFlashlight=%p, "
-            "'Flashlight Update'=%p, InpActEvt_48=%p, InpActEvt_49=%p, "
+            "'Flashlight Update'=%p, InpActEvt_49=%p, InpActEvt_50=%p, "
             "timerHoldFlashlight=%p, classHash=0x%08X, probe_log=%d)",
             registered, g_updateFlashlightFn, g_flashlightUpdateFn,
             g_flashlightInput13Fn, g_flashlightInput14Fn,
