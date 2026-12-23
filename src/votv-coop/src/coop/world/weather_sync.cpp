@@ -146,6 +146,21 @@ bool ReadCycleState(void* cycle, coop::net::WeatherStatePayload& out) {
         out.windTargetZ      = windTgt.Z;
         out.flags2 |= coop::net::fog_flags2::kWindValid;
     }
+    // Host holiday flags (isChristmas, isHalloween, isEaster) from mainGamemode_C so clients never
+    // disagree on seasonal mode (e.g. prop_xmastree_C self-destructing or Krampus never spawning).
+    if (void* gm = ue_wrap::world_singleton::Gamemode()) {
+        auto readGmBool = [&](const wchar_t* name, uint8_t bit) {
+            int32_t off = -1;
+            uint8_t mask = 0;
+            if (R::FindBoolProperty(R::ClassOf(gm), name, off, mask) && off >= 0 &&
+                (*(static_cast<const uint8_t*>(gm) + off) & mask) != 0)
+                out.holidayFlags |= bit;
+        };
+        out.holidayFlags = coop::net::holiday_flags::kValid;
+        readGmBool(L"isChristmas", coop::net::holiday_flags::kIsChristmas);
+        readGmBool(L"isHalloween", coop::net::holiday_flags::kIsHalloween);
+        readGmBool(L"isEaster", coop::net::holiday_flags::kIsEaster);
+    }
     return true;
 }
 
@@ -155,6 +170,7 @@ uint64_t SignaturePayload(const coop::net::WeatherStatePayload& p) {
     auto mix = [&](uint64_t v) { h ^= v; h *= 0x100000001b3ULL; };
     mix(p.flags);
     mix(p.flags2);   // the fog actor bits: a fog edge with no rain change must not dedupe away
+    mix(p.holidayFlags);
     mix(reinterpret_cast<const uint32_t&>(p.rainStrength));
     mix(reinterpret_cast<const uint32_t&>(p.rainLightningChance));
     mix(reinterpret_cast<const uint32_t&>(p.rainDeactivateChance));
@@ -657,6 +673,41 @@ void ApplyFromHost(const coop::net::WeatherStatePayload& payload) {
         ue_wrap::directionalwind::Write(wind);
         ue_wrap::directionalwind::WriteTarget(
             ue_wrap::FVector{ payload.windTargetX, payload.windTargetY, payload.windTargetZ });
+    }
+
+    // Holiday flags: keep client's mainGamemode_C seasonal flags aligned with the host.
+    if (payload.holidayFlags & coop::net::holiday_flags::kValid) {
+        if (void* gm = ue_wrap::world_singleton::Gamemode()) {
+            bool xmasChanged = false;
+            auto syncGmBool = [&](const wchar_t* name, bool want) -> bool {
+                int32_t off = -1;
+                uint8_t mask = 0;
+                if (!R::FindBoolProperty(R::ClassOf(gm), name, off, mask) || off < 0) return false;
+                uint8_t* pByte = static_cast<uint8_t*>(gm) + off;
+                const bool have = (*pByte & mask) != 0;
+                if (have == want) return false;
+                *pByte = want ? static_cast<uint8_t>(*pByte | mask) : static_cast<uint8_t>(*pByte & ~mask);
+                return true;
+            };
+            xmasChanged = syncGmBool(L"isChristmas", (payload.holidayFlags & coop::net::holiday_flags::kIsChristmas) != 0);
+            const bool halChanged = syncGmBool(L"isHalloween", (payload.holidayFlags & coop::net::holiday_flags::kIsHalloween) != 0);
+            const bool easChanged = syncGmBool(L"isEaster", (payload.holidayFlags & coop::net::holiday_flags::kIsEaster) != 0);
+            if (xmasChanged) {
+                if (void* updFn = R::FindDispatchFunctionCached(R::ClassOf(gm), L"Update Season")) {
+                    ue_wrap::ParamFrame f(updFn);
+                    if (f.valid()) {
+                        f.Set<bool>(L"updatelandscape", true);
+                        ue_wrap::Call(gm, f);
+                    }
+                }
+            }
+            if (xmasChanged || halChanged || easChanged) {
+                UE_LOGI("weather: synced holiday flags from host (xmas=%d hal=%d eas=%d)",
+                        (payload.holidayFlags & coop::net::holiday_flags::kIsChristmas) ? 1 : 0,
+                        (payload.holidayFlags & coop::net::holiday_flags::kIsHalloween) ? 1 : 0,
+                        (payload.holidayFlags & coop::net::holiday_flags::kIsEaster) ? 1 : 0);
+            }
+        }
     }
 
     UE_LOGI("weather: applied flags 0x%02X -> 0x%02X flags2=0x%02X rain=%.2f lc=%.2f "

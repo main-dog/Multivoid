@@ -28,6 +28,8 @@
 #include "coop/interactables/desk_verb_intent.h"  // a press on the main desk's save family, and its answers
 #include "coop/element/element.h"  // kInvalidId
 #include "coop/interactables/coffee_intent.h"
+#include "coop/interactables/microwave_sync.h"
+#include "coop/interactables/miner_sync.h"
 #include "coop/props/pack_trash_intent.h"  // CLIENT->HOST bagging of a pile or clump
 #include "coop/props/prop_act_host.h"  // CLIENT->HOST a take or use of a shared prop, and its commit
 #include "coop/props/prop_act_request.h"  // HOST->CLIENT its answer
@@ -336,6 +338,32 @@ bool HandleIntentEvent(net::Session& session,
         std::memcpy(&p, msg.payload, sizeof(p));
         if (p.key.len > sizeof(p.key.data)) { coop::coffee_intent::CountDropped(coop::coffee_intent::Drop::Key); break; }
         coop::coffee_intent::OnAction(session, p, static_cast<uint8_t>(msg.senderPeerSlot));
+        break;
+    }
+    case net::ReliableKind::MicrowaveActionIntent: {
+        if (session.role() != net::Role::Host || msg.senderPeerSlot < 1 || msg.senderPeerSlot >= net::kMaxPeers) {
+            UE_LOGW("event_feed: MicrowaveActionIntent dropped (role or sender slot %d)", msg.senderPeerSlot);
+            break;
+        }
+        net::MicrowaveActionIntentPayload p{};
+        if (msg.payloadLen != sizeof(p)) break;
+        std::memcpy(&p, msg.payload, sizeof(p));
+        if (p.key.len == 0 || p.key.len > sizeof(p.key.data)) break;
+        if (p.action != 4 && p.action != 8) break;
+        coop::microwave_sync::OnActionIntent(session, p, static_cast<uint8_t>(msg.senderPeerSlot));
+        break;
+    }
+    case net::ReliableKind::MinerActionIntent: {
+        if (session.role() != net::Role::Host || msg.senderPeerSlot < 1 || msg.senderPeerSlot >= net::kMaxPeers) {
+            UE_LOGW("event_feed: MinerActionIntent dropped (role or sender slot %d)", msg.senderPeerSlot);
+            break;
+        }
+        net::MinerActionIntentPayload p{};
+        if (msg.payloadLen != sizeof(p)) break;
+        std::memcpy(&p, msg.payload, sizeof(p));
+        if (p.key.len == 0 || p.key.len > sizeof(p.key.data)) break;
+        if (p.op < net::miner_op::kUpgradeSlot || p.op > net::miner_op::kClaimPoints) break;
+        coop::miner_sync::OnActionIntent(session, p, static_cast<uint8_t>(msg.senderPeerSlot));
         break;
     }
     case net::ReliableKind::RemoverRequest: {

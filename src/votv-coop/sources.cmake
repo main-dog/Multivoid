@@ -493,6 +493,8 @@ set(VOTVCOOP_SOURCES
     src/coop/interactables/tape_caddy_sync.cpp
     src/coop/interactables/coffee_intent.cpp
     src/coop/interactables/coffee_state.cpp
+    src/coop/interactables/microwave_sync.cpp
+    src/coop/interactables/miner_sync.cpp
     src/coop/interactables/cremator_state.cpp
     src/coop/interactables/cremator_occupancy.cpp
     src/coop/interactables/cremator_intent.cpp

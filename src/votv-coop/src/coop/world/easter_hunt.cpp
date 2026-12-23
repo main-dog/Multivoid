@@ -1,10 +1,10 @@
 // coop/world/easter_hunt.cpp -- see coop/world/easter_hunt.h.
 //
-// easterZone_C's graph, cooked (0.10.0; the row below ties these offsets to that bytecode):
+// easterZone_C's graph, cooked (0.10.0_2; the row below ties these offsets to that bytecode):
 //   2337  playAnimation: setEvent(true), the roar, five explode() a second apart (each a zero-damage explosion_C, which a
 //         client's explosion lane dissolves: the host's is sent), the thrusters, the mesh shown, the timeline started
-//   1276  the resume of the timeline's finish, 2 s on: the bunny's mint                 <- refused on a client
-//   1456  the tail after the mint: thrusters and rocket sound off, tick off, mesh hidden, setEvent(false)   <- entered instead
+//   1291  the resume of the timeline's finish, 2 s on: the bunny's mint                 <- refused on a client
+//   1471  the tail after the mint: thrusters and rocket sound off, tick off, mesh hidden, setEvent(false)   <- entered instead
 
 #include "coop/world/easter_hunt.h"
 
@@ -65,8 +65,8 @@ constexpr int kTagRepeat = 0x45485250;  // 'EHRP'
 constexpr int kTagUsedOn = 0x4548554F;  // 'EHUO'
 constexpr int kTagEnd = 0x4548454E;     // 'EHEN'
 
-constexpr int32_t kEntryMintResume = 1276;
-constexpr int32_t kEntryTail = 1456;
+constexpr int32_t kEntryMintResume = 1291;
+constexpr int32_t kEntryTail = 1471;
 
 // The bunny's talk objects, in the order of the state's bits: bit 2i says active, bit 2i+1 says shown.
 constexpr const wchar_t* kTalks[] = {L"talkObject_start",   L"talkObject_repeat",     L"talkObject_noGive",

@@ -27,6 +27,8 @@ struct SlotHand {
     std::wstring name;  // Aprop_C 'name' FName (drives the generic prop mesh), may be empty
     std::wstring item;  // the hand's item name, which the game's item tables are keyed by
     std::wstring lastCls;  // the class held last: `cls` while it holds one, the one before once empty
+    std::wstring lastItem; // the item name held last: `item` while it holds one, retained once empty
+    uint32_t     holdSeq = 0;  // host: incremented on each applied non-empty main-hand state
     // The measured view-relative hold transform, owner-authored and wire-carried.
     float relPos[3] = {kFallbackRelPos[0], kFallbackRelPos[1], kFallbackRelPos[2]};
     float relRot[3] = {0.f, 0.f, 0.f};  // item rotator {pitch,yaw,roll} in the view frame

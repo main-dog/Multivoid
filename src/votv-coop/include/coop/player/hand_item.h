@@ -122,6 +122,14 @@ bool LastHeldClassIs(uint8_t slot, const wchar_t* cls);
 // key the player looks the game's item tables up by, or empty when it holds nothing. Game thread only.
 std::wstring HeldItem(uint8_t slot);
 
+// The item `slot`'s main hand held last: `item` while it holds one or, since the hand emptied, the
+// one it held before (mirrors LastHeldClassIs). Game thread only.
+std::wstring LastHeldItem(uint8_t slot);
+
+// Host: sequence number incremented each time a non-empty main-hand state is applied for `slot`.
+// Lets an upgrade consumer ensure a single hold is consumed at most once. Game thread only.
+uint32_t MainHoldSeq(uint8_t slot);
+
 // Host, each tick after the roster reconcile and before the drain (event_feed::Update): a client's newest hand state
 // that arrived past its budget is applied once the budget allows it. Game thread only.
 void PayOwed(coop::net::Session& session);

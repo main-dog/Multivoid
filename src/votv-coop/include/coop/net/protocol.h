@@ -30,7 +30,7 @@ inline constexpr uint32_t kMagic = 0x564D5450u;
 // This file is past the 1500-line hard cap and stays there: it is the single-feature exception the
 // rule names. One wire format, whose enum, payload structs and static_asserts are read together;
 // splitting it would put a kind's number in one file and its bytes in another.
-inline constexpr uint16_t kProtocolVersion = 290;
+inline constexpr uint16_t kProtocolVersion = 292;
 
 // Default LAN port (overridable via multivoid.ini "net.port=").
 inline constexpr uint16_t kDefaultPort = 47621;
@@ -1442,6 +1442,24 @@ enum class ReliableKind : uint8_t {
     // address wins.
     // Client-allowed; relayed. TvLinkPayload.
     TvLink = 248,
+
+    // Client to host: a client pressed timer-cycle (4) or start/wave (8) on a microwave (prop_microwave_C). Host
+    // verifies sender alive, reach and class, then runs actionOptionIndex on its own copy. Client-allowed; never
+    // relayed. MicrowaveActionIntentPayload.
+    MicrowaveActionIntent = 249,
+
+    // Host to all: a microwave's authoritative timer/running/ding state. Clients refuse their own wave() and drive
+    // PointLight, microwave_loop, microwave_ding, timer fields and turntable spin from this state. Host-authored.
+    // MicrowaveStatePayload.
+    MicrowaveState = 250,
+
+    // Client to host: install an upgrade (scrap_metal / miner_gpu / miner_fan) or claim accumulated points (action 4)
+    // on a crypto mining frame (prop_miner_C). Client-allowed; never relayed. MinerActionIntentPayload.
+    MinerActionIntent = 251,
+
+    // Host to all: authoritative upgrade counts, accumulated points, overheat and power state of a crypto mining frame
+    // (prop_miner_C). Host-authored. MinerStatePayload.
+    MinerState = 252,
 };
 
 #pragma pack(push, 1)
@@ -3915,7 +3933,8 @@ struct WeatherStatePayload {
     uint32_t senderElementId;
     uint8_t  flags;              // see weather_flags bit layout above
     uint8_t  flags2;             // fog_flags2
-    uint8_t  _pad[2];            // align the float block
+    uint8_t  holidayFlags;       // holiday_flags (host's isChristmas / isHalloween / isEaster)
+    uint8_t  _pad;               // align the float block
     float    rainStrength;        // AdaynightCycle_C::rainStrength
     float    rainLightningChance; // AdaynightCycle_C::rainLightningChance
     float    rainDeactivateChance;// AdaynightCycle_C::rainDeactivateChance
@@ -4634,6 +4653,86 @@ inline constexpr uint8_t kWindValid      = 0x08;  // the wind fields were read f
 inline constexpr uint8_t kBlackFogActive = 0x10;  // the host's gamemode holds a live blackFog_C (the black fog event); the client runs the game's own spawnBlackFog once per host episode and ends its copy when the bit clears
 inline constexpr uint8_t kUfoShieldActive = 0x20; // the host's boar-war saucer (ufoshieldshader_C) was last set active; the client shows its own and sends it off when the bit clears (coop/world/ufo_shield_sync)
 }  // namespace fog_flags2
+
+// Host holiday flags (WeatherStatePayload::holidayFlags) synced from mainGamemode_C so peers always agree on
+// seasonal events (prop_xmastree_C, Krampus, Halloween, Easter) regardless of local system clock.
+namespace holiday_flags {
+inline constexpr uint8_t kValid       = 0x01;
+inline constexpr uint8_t kIsChristmas = 0x02;
+inline constexpr uint8_t kIsHalloween = 0x04;
+inline constexpr uint8_t kIsEaster    = 0x08;
+}  // namespace holiday_flags
+
+// CLIENT->HOST: a client's press on a microwave (prop_microwave_C::actionOptionIndex, action 4 = cycle timer, 8 = wave).
+struct MicrowaveActionIntentPayload {
+    WireKey key;
+    uint8_t action;
+    uint8_t pad[3];
+};
+static_assert(sizeof(MicrowaveActionIntentPayload) == sizeof(WireKey) + 4,
+              "MicrowaveActionIntentPayload packed size mismatch");
+static_assert(sizeof(MicrowaveActionIntentPayload) <= 256 - 20 - 8,
+              "MicrowaveActionIntentPayload must fit in one reliable datagram");
+
+// HOST->ALL: authoritative state of a microwave (prop_microwave_C).
+namespace mw_flags {
+inline constexpr uint8_t kValid   = 1u << 0;
+inline constexpr uint8_t kPowered = 1u << 1;
+inline constexpr uint8_t kOpened  = 1u << 2;
+}  // namespace mw_flags
+
+struct MicrowaveStatePayload {
+    WireKey key;
+    float   time;
+    float   timer;
+    int32_t timeMode;   // 0..4 -> {5, 10, 15, 30, 60} s
+    uint8_t active;     // 0 or 1
+    uint8_t ding;       // 1 on finish / force-open ding edge
+    uint8_t flags;      // mw_flags::* (kValid, kPowered, kOpened)
+    uint8_t pad;
+};
+static_assert(sizeof(MicrowaveStatePayload) == sizeof(WireKey) + 16,
+              "MicrowaveStatePayload packed size mismatch");
+static_assert(sizeof(MicrowaveStatePayload) <= 256 - 20 - 8,
+              "MicrowaveStatePayload must fit in one reliable datagram");
+
+// CLIENT->HOST: install an upgrade or claim accumulated points on a crypto mining frame (prop_miner_C).
+namespace miner_op {
+inline constexpr uint8_t kUpgradeSlot = 1;  // scrap_metal
+inline constexpr uint8_t kUpgradeGpu  = 2;  // miner_gpu
+inline constexpr uint8_t kUpgradeFan  = 3;  // miner_fan
+inline constexpr uint8_t kClaimPoints = 4;  // actionOptionIndex(4)
+}  // namespace miner_op
+
+struct MinerActionIntentPayload {
+    WireKey key;
+    uint8_t op;      // miner_op::*
+    uint8_t pad[3];
+};
+static_assert(sizeof(MinerActionIntentPayload) == sizeof(WireKey) + 4,
+              "MinerActionIntentPayload packed size mismatch");
+static_assert(sizeof(MinerActionIntentPayload) <= 256 - 20 - 8,
+              "MinerActionIntentPayload must fit in one reliable datagram");
+
+// HOST->ALL: authoritative state of a crypto mining frame (prop_miner_C).
+namespace miner_flags {
+inline constexpr uint8_t kValid   = 1u << 0;
+inline constexpr uint8_t kPowered = 1u << 1;
+}  // namespace miner_flags
+
+struct MinerStatePayload {
+    WireKey key;
+    float   overheat;
+    int32_t accumulatedPoints;
+    uint8_t gpus;   // 0..16
+    uint8_t slots;  // 0..16
+    uint8_t fans;   // 0..6
+    uint8_t flags;  // miner_flags::*
+};
+static_assert(sizeof(MinerStatePayload) == sizeof(WireKey) + 12,
+              "MinerStatePayload packed size mismatch");
+static_assert(sizeof(MinerStatePayload) <= 256 - 20 - 8,
+              "MinerStatePayload must fit in one reliable datagram");
 
 // The red sky (RedSky): the receiver runs the same gamemode toggle (spawnRedSky) when its sky differs.
 struct RedSkyPayload {

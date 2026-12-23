@@ -24,8 +24,8 @@ namespace R = ue_wrap::reflection;
 // npc_zombie_C
 constexpr int32_t kZombie[] = {
     // step: the walk's footstep notify reaches it through the animation-events interface. It calls the library's
-    // step (a footstep sound and emitter); it spawns nothing.
-    19440,
+    // step (a footstep sound and emitter); it spawns nothing. (0.10.0_2: 19608, was 19440 in 0.10.0.)
+    19608,
 };
 
 // npc_zombie_alienSummoner_C, npc_zombie_corpse_C and npc_zombie_skerfuro_C own a graph of their own and allow none
@@ -125,6 +125,13 @@ constexpr int32_t kAntibreather[] = {9848, 4489, 11016, 10320};
 // it touches, and a heap of foods hatches Wolfgang's egg), and the four move-to proxies' success and fail entries.
 constexpr int32_t kCentipede[] = {12599, 12997, 463, 15754};
 
+// npc_krampus_C (0.10.0_2): allow only footstep notify and foot lift; BeginPlay's tryToDespawn (>5000 cm from camera0)
+// and safeTp would otherwise destroy or move the client's mirror immediately after spawn at 150 m.
+constexpr int32_t kKrampus[] = {8938, 6500};
+
+// tomtenisse_C (0.10.0_2): Christmas gnomes spawned by prop_xmastree_C::woken; allow only footstep notify and foot lift.
+constexpr int32_t kTomtenisse[] = {9926, 5728};
+
 constexpr EntryTable kTables[] = {
     {P::name::NpcClass_Zombie, kZombie, sizeof(kZombie) / sizeof(kZombie[0])},
     {L"npc_zombie_alienSummoner_C", nullptr, 0},
@@ -173,6 +180,8 @@ constexpr EntryTable kTables[] = {
     {L"eriePlushLive_good_C", nullptr, 0},
     {L"eriePlushLive_evil_C", nullptr, 0},
     {P::name::NpcClass_AngryErie, nullptr, 0},
+    {P::name::NpcClass_Krampus, kKrampus, sizeof(kKrampus) / sizeof(kKrampus[0])},
+    {P::name::NpcClass_Tomtenisse, kTomtenisse, sizeof(kTomtenisse) / sizeof(kTomtenisse[0])},
 };
 
 constexpr size_t kTableCount = sizeof(kTables) / sizeof(kTables[0]);

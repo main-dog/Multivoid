@@ -68,6 +68,12 @@ void SetUpPresentation(void* actor, Origin origin);
 // twin, whose own BeginPlay ran it (counted each time).
 uint32_t AdoptedKickSkips();
 
+// Shared BeginPlay visual-presentation helpers for client mirrors whose BeginPlay was refused (by npc_mirror_brain
+// or by spawn_authority): re-attaches ACharacter::Mesh to the named component (e.g. L"lag" or L"SpringArm") and binds
+// the mesh's AnimScriptInstance into the actor's `anim` property. Game thread.
+bool AttachMeshToComponent(void* actor, const wchar_t* parentCompName, bool snapToTarget);
+bool BindAnimInstance(void* actor, const wchar_t* animPropName = L"anim");
+
 // Register the watches and subscribe to the death seam, each once per process. Called every pump tick by the
 // install fanout, which is also the retry until each piece latches. Game thread.
 void Install();

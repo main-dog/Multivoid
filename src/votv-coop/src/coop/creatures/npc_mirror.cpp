@@ -441,6 +441,26 @@ bool SpawnFreshNpcMirror(const std::wstring& classW, void* actorClass, uint32_t 
     coop::creature_event_relay::OnMirrorBound(eid, spawned);
     // The presentation its refused BeginPlay would have set up.
     coop::npc_mirror_brain::SetUpPresentation(spawned, coop::npc_mirror_brain::Origin::Spawned);
+    // Classes whose ReceiveBeginPlay is refused in spawn_authority (not parked in npc_mirror_brain) also lose their
+    // mesh-attach / anim-bind / ambient-loop setup, so restore those visual pieces here.
+    if (classW == ue_wrap::profile::name::NpcClass_GrayTest) {
+        const bool attached = coop::npc_mirror_brain::AttachMeshToComponent(spawned, L"SpringArm", /*snapToTarget=*/false);
+        UE_LOGI("npc-sync[client OnSpawn]: grayTest_C mesh attach to SpringArm: %d", attached ? 1 : 0);
+    } else if (classW == ue_wrap::profile::name::NpcClass_TentacleBall) {
+        const bool attached = coop::npc_mirror_brain::AttachMeshToComponent(spawned, L"SpringArm", /*snapToTarget=*/false);
+        const bool animBound = coop::npc_mirror_brain::BindAnimInstance(spawned, L"anim");
+        // Set `size` = GetActorScale3D().X and play ambient `loop` audio if present.
+        const int32_t sizeOff = R::FindPropertyOffset(R::ClassOf(spawned), L"size");
+        if (sizeOff >= 0)
+            *reinterpret_cast<float*>(static_cast<uint8_t*>(spawned) + sizeOff) = scaleX;
+        const int32_t loopOff = R::FindPropertyOffset(R::ClassOf(spawned), L"loop");
+        if (loopOff >= 0) {
+            void* loop = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(spawned) + loopOff);
+            if (loop && R::IsLive(loop)) E::PlayAudioComponent(loop);
+        }
+        UE_LOGI("npc-sync[client OnSpawn]: tentacleBall_C presentation restored (attach=%d anim=%d)",
+                attached ? 1 : 0, animBound ? 1 : 0);
+    }
     // Parked so the streamed pose drive is authoritative: the movement tick is always off, the actor
     // tick off unless the class's row (kMirrorTicks) keeps it (the AnimBP still ticks and reads the
     // velocity the drive writes).

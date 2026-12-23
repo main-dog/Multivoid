@@ -75,7 +75,7 @@ Clock::time_point g_nextStreamLine{};
 // Blueprint, as the wall-attachable's and the door's entry constants are: a recook moves it, and the
 // install line says the one it refuses.
 constexpr int     kTagModeReset = 0x54534d52;  // 'TSMR'
-constexpr int32_t kModeResetResume = 68;       // the Delay's resume in ExecuteUbergraph_halloweenMaster
+constexpr int32_t kModeResetResume = 15;       // the Delay's resume in ExecuteUbergraph_halloweenMaster (0.10.0_2: 15, was 68)
 void*   g_modeResetFn = nullptr;               // the ubergraph the entry parameter's offset was read from
 int32_t g_modeResetEntryOff = -1;
 
