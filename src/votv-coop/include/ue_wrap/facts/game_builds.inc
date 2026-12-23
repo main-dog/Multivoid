@@ -15,3 +15,4 @@
 
 GAME_BUILD("0.9.0n", "0.9.0n", "0.9.0n", 0x6a08597du, "56065b874f3bfc685e67b17e96cfcbbad9c55248")
 GAME_BUILD("0.10.0", "0.10.0", "0.10.0 alpha", 0x6ae37b05u, "e53f00da25b227693f0b0c8fdaed16b0eb72a164")
+GAME_BUILD("0.10.0_2", "0.10.0_2", "0.10.0_2 alpha", 0x6af4b3e1u, "b7b8be54e23464066052acc22240f297352f62f5")

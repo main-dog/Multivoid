@@ -89,8 +89,8 @@ uint64_t                  g_throwMs = 0;
 int                       g_restTicks = 0;
 
 // The fire action's press and release, the pair a left click makes.
-DR::InputStub g_firePress{L"InpActEvt_fire_K2Node_InputActionEvent_58"};
-DR::InputStub g_fireRelease{L"InpActEvt_fire_K2Node_InputActionEvent_59"};
+DR::InputStub g_firePress{L"InpActEvt_fire_K2Node_InputActionEvent_61"};
+DR::InputStub g_fireRelease{L"InpActEvt_fire_K2Node_InputActionEvent_62"};
 
 bool InSet(const std::vector<void*>& set, void* a) {
     for (void* p : set)

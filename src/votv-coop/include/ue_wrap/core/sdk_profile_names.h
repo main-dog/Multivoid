@@ -116,6 +116,9 @@ inline constexpr const wchar_t* NpcClass_Centipede = L"centipedeHead_C";
 // save need not hold their packages, so they are late entries too.
 inline constexpr const wchar_t* NpcClass_EriePlushLive = L"eriePlushLive_C";
 inline constexpr const wchar_t* NpcClass_AngryErie = L"npc_angryErieFlesh_C";
+// tomtenisse_C (: ACharacter): the Christmas gnomes spawned by prop_xmastree_C::woken when sleeping through midnight
+// during Christmas. Only loaded when the Christmas tree is spawned, so it is a late entry.
+inline constexpr const wchar_t* NpcClass_Tomtenisse = L"tomtenisse_C";
 
 // The allowlist array: resolved once at install through R::FindClass and cached. The classes load
 // on the first gameplay-level transition, not at the menu, so the install retries until every
@@ -155,11 +158,12 @@ inline constexpr const wchar_t* kNpcAllowlist[] = {
     NpcClass_Centipede,         // LATE
     NpcClass_EriePlushLive,     // LATE: the live Erie, in each kind
     NpcClass_AngryErie,         // LATE: the angry one
+    NpcClass_Tomtenisse,        // LATE: Christmas gnomes (prop_xmastree_C::woken)
 };
 inline constexpr size_t kNpcAllowlistSize = sizeof(kNpcAllowlist) / sizeof(kNpcAllowlist[0]);
 // The entries at the end of the list that the install does not wait for: a class not loaded then stays null until a
 // spawn of it is seen (coop::npc_sync::NoteLateAllowlistClass), and a null slot is skipped by the walk.
-inline constexpr size_t kNpcAllowlistLate = 4;
+inline constexpr size_t kNpcAllowlistLate = 5;
 
 // The non-Character event actors the Character-only NPC mirror cannot replicate: npc_pose_drive
 // drives position, yaw and the CMC, so these AActor/APawn ships and saucers get a transform-only
@@ -226,6 +230,7 @@ inline constexpr const wchar_t* kWorldActorAllowlist[] = {
     L"erieDrag_good_C",            //   (coop/world/spawn_authority) and the host's landing mints the live Erie (coop/world/erie_sync)
     L"erieChop_C",                 // the sliced Erie (an actor_save_C): its timelines play on a copy, the mint of the two live Erie
                                    // it ends in is the host's (coop/world/spawn_authority)
+    L"snowman_C",                  // Christmas snowman: world actor built/placed in winter; mirrored host-to-client
 };
 inline constexpr size_t kWorldActorAllowlistSize =
     sizeof(kWorldActorAllowlist) / sizeof(kWorldActorAllowlist[0]);
