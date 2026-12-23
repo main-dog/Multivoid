@@ -19,6 +19,8 @@
 #include "coop/interactables/drone_sync.h"
 #include "coop/interactables/grime_sync.h"
 #include "coop/interactables/interactable_sync.h"
+#include "coop/interactables/microwave_sync.h"
+#include "coop/interactables/miner_sync.h"
 #include "coop/interactables/cord_sync.h"
 #include "coop/interactables/swinger_join_pose.h"  // HOST->CLIENT an open lid's rest place
 #include "coop/creatures/kerfur_convert_client.h"
@@ -702,6 +704,29 @@ bool HandleStateEvent(net::Session& session,
         // A client's answer to a query, matched to its token on the host. coop::stat_orders.
         coop::stat_orders::HandleQueryReply(session, msg);
         break;
+    case net::ReliableKind::MicrowaveState: {
+        if (session.role() != net::Role::Client || msg.senderPeerSlot != 0) break;
+        net::MicrowaveStatePayload p{};
+        if (msg.payloadLen != sizeof(p)) break;
+        std::memcpy(&p, msg.payload, sizeof(p));
+        if (p.key.len == 0 || p.key.len > sizeof(p.key.data)) break;
+        if (!std::isfinite(p.time) || !std::isfinite(p.timer) || p.time < 0.0f || p.timer < 0.0f) break;
+        if (p.timeMode < 0 || p.timeMode > 4 || p.active > 1 || p.ding > 1) break;
+        coop::microwave_sync::OnState(p);
+        break;
+    }
+    case net::ReliableKind::MinerState: {
+        if (session.role() != net::Role::Client || msg.senderPeerSlot != 0) break;
+        net::MinerStatePayload p{};
+        if (msg.payloadLen != sizeof(p)) break;
+        std::memcpy(&p, msg.payload, sizeof(p));
+        if (p.key.len == 0 || p.key.len > sizeof(p.key.data)) break;
+        if (!std::isfinite(p.overheat) || p.overheat < 0.0f) break;
+        if (p.accumulatedPoints < 0) break;
+        if (p.gpus > 16 || p.slots > 16 || p.fans > 6) break;
+        coop::miner_sync::OnState(p);
+        break;
+    }
     default:
         return false;  // not a state-family kind -> event_feed tries the next family
     }

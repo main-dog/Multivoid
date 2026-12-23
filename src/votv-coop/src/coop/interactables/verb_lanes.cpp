@@ -5,6 +5,8 @@
 #include "coop/interactables/camera_toggle_intent.h"
 #include "coop/interactables/coffee_intent.h"
 #include "coop/interactables/coffee_state.h"
+#include "coop/interactables/microwave_sync.h"
+#include "coop/interactables/miner_sync.h"
 #include "coop/interactables/cord_sync.h"
 #include "coop/interactables/cremator_client_guard.h"
 #include "coop/interactables/cremator_intent.h"
@@ -38,6 +40,8 @@ void Install(coop::net::Session& session) {
     coop::cord_sync::Install(&session);          // a cord's link is the host's: a client claims its own player's plug, the host answers
     coop::coffee_intent::Install(&session);      // a client's press of the coffee vending machine or the coffee maker is run by the host
     coop::coffee_state::Install(&session);       // the coffee maker's state is the host's: it publishes the maker's record, a client's fill is cancelled
+    coop::microwave_sync::Install(&session);     // the microwave is host-authoritative: client actions forward, host pushes state + turntable spin
+    coop::miner_sync::Install(&session);         // the mining frame is host-authoritative: client upgrades/claims forward, no lost GPUs
     coop::cremator_state::Install(&session);     // the cremator's lever run is the host's: it sends isActive at the handle's finish, a client's copy drives its own handle to it
     coop::cremator_intent::Install(&session);    // a client's press of the cremator's handle is run by the host
     coop::cremator_client_guard::Install(&session);  // a client's cremator copy collects nothing, opens no running door, pours no fuel
@@ -57,6 +61,8 @@ void Tick(coop::net::Session& session) {
     { ue_wrap::ScopedWalkTimer _w{"sync:cord"}; coop::cord_sync::Tick(); }  // settle its watches; HOST: the seed a joiner is owed; CLIENT: retry the parked links
     { ue_wrap::ScopedWalkTimer _w{"sync:coffee"}; coop::coffee_intent::Tick(session); }  // settle its gates; HOST: run one queued coffee press a tick a client
     coop::coffee_state::Tick();         // settle the maker's brew and fill gates
+    { ue_wrap::ScopedWalkTimer _w{"sync:microwave"}; coop::microwave_sync::Tick(session); }  // host polls/runs microwave intents; client spins turntable & drives light/sound
+    { ue_wrap::ScopedWalkTimer _w{"sync:miner"}; coop::miner_sync::Tick(session); }          // host polls/runs miner intents; client mirrors counts/meshes/power
     coop::cremator_state::Tick();       // settle the cremator's handle gates
     { ue_wrap::ScopedWalkTimer _w{"sync:cremator"}; coop::cremator_intent::Tick(session); }  // settle its gate; HOST: run one queued handle press a tick a client
     coop::cremator_client_guard::Tick();  // settle the client guard's gates
@@ -64,6 +70,8 @@ void Tick(coop::net::Session& session) {
 
 void ConnectReplayForSlot(int slot) {
     coop::cord_sync::QueueConnectBroadcastForSlot(slot);  // HOST: every corded prop's link to the joiner, then the seed's end
+    coop::microwave_sync::QueueConnectBroadcastForSlot(slot);  // HOST: every microwave's state to the joiner
+    coop::miner_sync::QueueConnectBroadcastForSlot(slot);      // HOST: every mining frame's state to the joiner
 }
 
 void OnDisconnect() {
@@ -80,6 +88,8 @@ void OnDisconnect() {
     coop::cord_sync::OnDisconnect();
     coop::coffee_intent::OnDisconnect();   // a coffee device's own press runs where it is made
     coop::coffee_state::OnDisconnect();    // the maker's own fill runs where it is made
+    coop::microwave_sync::OnDisconnect();  // clear microwave tracking
+    coop::miner_sync::OnDisconnect();      // clear mining frame tracking
     coop::cremator_state::OnDisconnect();  // the held wants go with the session
     coop::cremator_intent::OnDisconnect(); // a cremator's own press runs where it is made
     coop::cremator_client_guard::OnDisconnect();  // the guard's counters

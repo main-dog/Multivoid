@@ -180,6 +180,10 @@ UE_FACT_FN(kRowReceiveTickMannequinTp, "spawn_authority", L"mannequinTp_C", L"Re
 UE_FACT_FN(kRowEatShrimpEaterMaster, "spawn_authority", L"shrimpEaterMaster_C", L"eat", Declared);
 UE_FACT_FN(kRowReceiveTickFprints, "spawn_authority", L"fprints_C", L"ReceiveTick", Declared);
 UE_FACT_FN(kRowRunTriggerJamDoor, "spawn_authority", L"trigger_jamDoor_C", L"runTrigger", Declared);
+UE_FACT_FN(kRowSpawnKrampusXmasTree, "spawn_authority", L"prop_xmastree_C", L"spawnKrampus", Declared);
+UE_FACT_FN(kRowWokenXmasTree, "spawn_authority", L"prop_xmastree_C", L"woken", Declared);
+UE_FACT_FN(kRowSpawnGiftsXmasTree, "spawn_authority", L"prop_xmastree_C", L"spawnGifts", Declared);
+UE_FACT_FN(kRowFillBootsXmasTree, "spawn_authority", L"prop_xmastree_C", L"fillBoots", Declared);
 
 // One row: the facts row a client must not run, and the tag its refusal log carries. `pre` is the verdict
 // when the row refuses only some calls, null for a row refused whole.
@@ -472,6 +476,12 @@ constexpr Row kRows[] = {
     {&kRowReceiveBeginPlayErieHold,       "erieHold.ReceiveBeginPlay"},
     {&kRowReceiveTickErieDrag,            "erieDrag.ReceiveTick"},
     {&kRowClothesFinishedErieChop,        "erieChop.anim_clothes_finished"},
+    // The Christmas tree's spawns are the host's: Krampus and the three tomtenisse gnomes cross via npc_world_enum,
+    // and the gifts cross on the prop lane. A client's tree refuses all four spawner bodies.
+    {&kRowSpawnKrampusXmasTree,           "xmasTree.spawnKrampus"},
+    {&kRowWokenXmasTree,                  "xmasTree.woken"},
+    {&kRowSpawnGiftsXmasTree,             "xmasTree.spawnGifts"},
+    {&kRowFillBootsXmasTree,              "xmasTree.fillBoots"},
 };
 constexpr int kRowCount = static_cast<int>(std::size(kRows));
 constexpr int kTagBase = 0x53410000;   // 'SA', then the row

@@ -12,6 +12,7 @@
 
 #include "ue_wrap/actors/fossilhound.h"
 #include "ue_wrap/actors/zombie.h"
+#include "ue_wrap/core/call.h"
 #include "ue_wrap/core/hot_path_guard.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/obj_keyed_cache.h"
@@ -20,6 +21,7 @@
 #include "ue_wrap/core/sdk_profile.h"
 #include "ue_wrap/engine/engine.h"
 #include "ue_wrap/facts/function_row.h"
+#include "ue_wrap/world/votv_lib.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -63,6 +65,9 @@ UE_FACT_FN(kRowEriePlushLive, "npc_mirror_brain", L"eriePlushLive_C", L"ExecuteU
 UE_FACT_FN(kRowErieLiveGood, "npc_mirror_brain", L"eriePlushLive_good_C", L"ExecuteUbergraph_eriePlushLive_good", Declared);
 UE_FACT_FN(kRowErieLiveEvil, "npc_mirror_brain", L"eriePlushLive_evil_C", L"ExecuteUbergraph_eriePlushLive_evil", Declared);
 UE_FACT_FN(kRowAngryErie, "npc_mirror_brain", L"npc_angryErieFlesh_C", L"ExecuteUbergraph_npc_angryErieFlesh", Declared);
+UE_FACT_FN(kRowFunguy, "npc_mirror_brain", L"npc_funguy_C", L"ExecuteUbergraph_npc_funguy", Declared);
+UE_FACT_FN(kRowKrampus, "npc_mirror_brain", L"npc_krampus_C", L"ExecuteUbergraph_npc_krampus", Declared);
+UE_FACT_FN(kRowTomtenisse, "npc_mirror_brain", L"tomtenisse_C", L"ExecuteUbergraph_tomtenisse", Declared);
 
 constexpr int kTagZombie   = 0x4D505A30;  // 'MPZ0'
 constexpr int kTagSummoner = 0x4D505A41;  // 'MPZA'
@@ -82,6 +87,9 @@ constexpr int kTagEriePlushLive = 0x4D504530;  // 'MPE0'
 constexpr int kTagErieLiveGood = 0x4D504531;   // 'MPE1'
 constexpr int kTagErieLiveEvil = 0x4D504532;   // 'MPE2'
 constexpr int kTagAngryErie = 0x4D504533;      // 'MPE3'
+constexpr int kTagFunguy = 0x4D504430;         // 'MPD0'
+constexpr int kTagKrampus = 0x4D504B30;        // 'MPK0'
+constexpr int kTagTomtenisse = 0x4D505430;     // 'MPT0'
 
 // ---- The mark ----
 
@@ -186,6 +194,9 @@ Watch g_watches[] = {
     {&kRowErieLiveGood, kTagErieLiveGood, R::ParamOffset{L"EntryPoint"}},
     {&kRowErieLiveEvil, kTagErieLiveEvil, R::ParamOffset{L"EntryPoint"}},
     {&kRowAngryErie, kTagAngryErie, R::ParamOffset{L"EntryPoint"}},
+    {&kRowFunguy, kTagFunguy, R::ParamOffset{L"EntryPoint"}},
+    {&kRowKrampus, kTagKrampus, R::ParamOffset{L"EntryPoint"}},
+    {&kRowTomtenisse, kTagTomtenisse, R::ParamOffset{L"EntryPoint"}},
 };
 constexpr size_t kWatches = sizeof(g_watches) / sizeof(g_watches[0]);
 
@@ -440,18 +451,73 @@ void SetUpPresentation(void* actor, Origin origin) {
     }
     // The live Erie's own begin play takes its collision off (its refused graph would have), so a copy does not shove the player.
     static const EntryTable* const erieTable = TableNamed(P::name::NpcClass_EriePlushLive);
-    if (erieTable && ChainHasTable(cls, *erieTable)) ue_wrap::engine::SetActorEnableCollision(actor, false);
+    static const EntryTable* const funguyTable = TableNamed(P::name::NpcClass_Funguy);
+    static const EntryTable* const krampusTable = TableNamed(P::name::NpcClass_Krampus);
+    static const EntryTable* const tomtenisseTable = TableNamed(P::name::NpcClass_Tomtenisse);
+    static const EntryTable* const insomniacTable = TableNamed(P::name::NpcClass_Insomniac);
     bool ok = true;
-    if (zombieTable && ChainHasTable(cls, *zombieTable)) {
+    if (erieTable && ChainHasTable(cls, *erieTable)) {
+        ue_wrap::engine::SetActorEnableCollision(actor, false);
+        BindAnimInstance(actor, L"anim");
+    } else if (zombieTable && ChainHasTable(cls, *zombieTable)) {
         ok = ue_wrap::zombie::ApplyBeginPlayPresentation(actor);
     } else if (houndTable && ChainHasTable(cls, *houndTable)) {
         // An adopted twin's own BeginPlay ran as the client's creature and already started the per-viewer loop.
         const bool ownBeginPlayRan = origin == Origin::Adopted;
         ok = ue_wrap::fossilhound::ApplyBeginPlayPresentation(actor, ownBeginPlayRan);
         if (ownBeginPlayRan) ++g_adoptedKickSkips;
+    } else if (krampusTable && ChainHasTable(cls, *krampusTable)) {
+        ok = AttachMeshToComponent(actor, L"lag", /*snapToTarget=*/false);
+        if (origin == Origin::Spawned)
+            ue_wrap::votv_lib::AddHint(L"Krampus is here", 0, actor);
+    } else if (tomtenisseTable && ChainHasTable(cls, *tomtenisseTable)) {
+        ok = AttachMeshToComponent(actor, L"lag", /*snapToTarget=*/true);
+        ok = BindAnimInstance(actor, L"anim") && ok;
+    } else if (funguyTable && ChainHasTable(cls, *funguyTable)) {
+        ue_wrap::engine::SetActorHiddenInGame(actor, false);
+        ok = AttachMeshToComponent(actor, L"SpringArm", /*snapToTarget=*/false);
+        ok = BindAnimInstance(actor, L"anim") && ok;
+    } else if (insomniacTable && ChainHasTable(cls, *insomniacTable)) {
+        ok = AttachMeshToComponent(actor, L"SpringArm", /*snapToTarget=*/false);
+        ok = BindAnimInstance(actor, L"anim") && ok;
     }
     UE_LOGI("npc_mirror_brain: %ls mirror brain off, presentation %s", R::ClassNameOf(actor).c_str(),
             ok ? "set up" : "incomplete");
+}
+
+bool AttachMeshToComponent(void* actor, const wchar_t* parentCompName, bool snapToTarget) {
+    if (!actor || !parentCompName || !R::IsLive(actor)) return false;
+    void* mesh = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(actor) + P::off::ACharacter_Mesh);
+    if (!mesh || !R::IsLive(mesh)) return false;
+    const int32_t parentOff = R::FindPropertyOffset(R::ClassOf(actor), parentCompName);
+    if (parentOff < 0) return false;
+    void* parent = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(actor) + parentOff);
+    if (!parent || !R::IsLive(parent)) return false;
+    void* fn = R::FindDispatchFunctionCached(R::ClassOf(mesh), L"K2_AttachToComponent");
+    ue_wrap::ParamFrame f(fn);
+    if (!fn || !f.valid()) return false;
+    const R::FName none{};
+    const uint8_t rule = snapToTarget ? 1u : 0u;  // 0 = KeepRelative, 1 = SnapToTarget
+    f.Set<void*>(L"Parent", parent);
+    f.SetRaw(L"SocketName", &none, sizeof(none));
+    f.Set<uint8_t>(L"LocationRule", rule);
+    f.Set<uint8_t>(L"RotationRule", rule);
+    f.Set<uint8_t>(L"ScaleRule", rule);
+    f.Set<bool>(L"bWeldSimulatedBodies", true);
+    return ue_wrap::Call(mesh, f);
+}
+
+bool BindAnimInstance(void* actor, const wchar_t* animPropName) {
+    if (!actor || !animPropName || !R::IsLive(actor)) return false;
+    void* mesh = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(actor) + P::off::ACharacter_Mesh);
+    if (!mesh || !R::IsLive(mesh)) return false;
+    void* anim = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(mesh) +
+                                                 P::off::USkeletalMesh_AnimScriptInstance);
+    if (!anim || !R::IsLive(anim)) return false;
+    const int32_t animOff = R::FindPropertyOffset(R::ClassOf(actor), animPropName);
+    if (animOff < 0) return false;
+    *reinterpret_cast<void**>(static_cast<uint8_t*>(actor) + animOff) = anim;
+    return true;
 }
 
 uint32_t AdoptedKickSkips() { return g_adoptedKickSkips; }

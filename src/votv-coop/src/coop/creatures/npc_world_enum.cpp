@@ -225,6 +225,10 @@ constexpr const wchar_t* kSignalSpawnOutputs[] = {L"tardis_C", L"ufo_trifo_C", L
 // are subclasses and the source is told by exact class name, so each has its row; the outputs are narrowed where the source mints props too.
 constexpr const wchar_t* kEriePlushOutputs[] = {L"eriePlushLive_C", L"npc_angryErieFlesh_C", nullptr};
 constexpr const wchar_t* kAngryErieOutputs[] = {L"npc_angryErieFlesh_C", nullptr};
+// The Christmas tree: spawnKrampus mints npc_krampus_C on newDay (awake after 04:00), and woken mints three tomtenisse_C
+// after sleeping through midnight. A client's copy refuses those bodies in spawn_authority, and both products are parked
+// in npc_mirror_brain so the client mirror does not immediately tryToDespawn at 150 m.
+constexpr const wchar_t* kXmasTreeOutputs[] = {L"npc_krampus_C", L"tomtenisse_C", nullptr};
 constexpr ExSpawnSource kExSpawnSources[] = {
     {L"trigger_wispSwarm_C",     nullptr},          // the wisps event swarm
     {L"piramidSpawner_C",        nullptr},          // the piramid event chain
@@ -274,6 +278,7 @@ constexpr ExSpawnSource kExSpawnSources[] = {
     {L"prop_erieHold_good_C",    nullptr},
     {L"prop_erieHold_evil_C",    nullptr},
     {L"cremator_C",              kAngryErieOutputs},       // a cremator burning a plush: the angry Erie
+    {L"prop_xmastree_C",         kXmasTreeOutputs},        // Christmas tree: Krampus and the three tomtenisse gnomes
 };
 
 // Whether `cls`'s own name is one of `names` (null-terminated). One render, then plain compares.
@@ -381,7 +386,7 @@ void InstallExSpawnCatch() {
                 "grayEventController_C -> grayTest_C, superEgger_C + ticker_egSpawner_C -> eg_C, "
                 "mainGamemode_C -> geomOcta_C + eg_C + antibreather_C + npc_funguy_C + theBody_C + ufo_ballfo_C + ufo_boofo_spawn1_C + ufo_joel_C + ufo_pillfo_C, ticker_deerSpawner_C -> deer_C, "
                 "ticker_treeSpawner_C -> walkingTree_C, "
-                "tentacleBallsFollower_C -> tentacleBall_C; EX_CallMath spawns now enroll)");
+                "tentacleBallsFollower_C -> tentacleBall_C, prop_xmastree_C -> npc_krampus_C + tomtenisse_C; EX_CallMath spawns now enroll)");
     } else {
         UE_LOGW("npc-sync[ex-spawn]: InstallPostHook FAILED -- EX_CallMath creature spawns will "
                 "NOT mirror this session (event-swarm wisps host-only)");

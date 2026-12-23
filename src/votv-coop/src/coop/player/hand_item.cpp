@@ -158,7 +158,11 @@ coop::roster_ledger::PerSlotState<uint32_t> g_statesApplied;
 void ApplyHandState(coop::net::Session& session, uint8_t slot, Hand hand, const SlotHand& in) {
     SlotHand& h = HandOf(hand, slot);
     h.has = in.has; h.cls = in.cls; h.name = in.name; h.item = in.item;
-    if (in.has) h.lastCls = in.cls;
+    if (in.has) {
+        h.lastCls = in.cls;
+        h.lastItem = in.item;
+        if (hand == Hand::Main) ++h.holdSeq;
+    }
     std::memcpy(h.relPos, in.relPos, sizeof(h.relPos));
     std::memcpy(h.relRot, in.relRot, sizeof(h.relRot));
     h.haveRel = in.has && hand == Hand::Main;
@@ -279,7 +283,7 @@ void TickOwner(coop::net::Session& session, void* local, void* holdingProp) {
             g_ownName = name;
             g_ownItem = item;
             SlotHand& h = g_hands[self];
-            h.has = true; h.cls = cls; h.name = name; h.item = item; h.lastCls = cls;
+            h.has = true; h.cls = cls; h.name = name; h.item = item; h.lastCls = cls; h.lastItem = item;
             // The first measure of the weld's view-relative transform, which may land a tick early;
             // the periodic re-check corrects it. Measured into scratch and reset on failure: on a
             // quick-slot switch a failed measure would otherwise ship the previous item's transform
@@ -319,8 +323,12 @@ void TickOwner(coop::net::Session& session, void* local, void* holdingProp) {
         g_ownItem.clear();
         SlotHand& h = g_hands[self];
         const std::wstring last = h.lastCls;
+        const std::wstring lastItem = h.lastItem;
+        const uint32_t prevSeq = h.holdSeq;
         h = SlotHand{};
         h.lastCls = last;
+        h.lastItem = lastItem;
+        h.holdSeq = prevSeq;
         SendState(session, self, Hand::Main, h);
         UE_LOGI("hand_item: local hand -> EMPTY (announced)");
         // No reconcile request: the released actor was expressed above, and inventory spawns ride
@@ -477,7 +485,11 @@ bool HandleHandItem(coop::net::Session& session,
     if (describedSlot == coop::players::Registry::Get().LocalPeerId()) return true;  // own echo
     SlotHand& h = HandOf(hand, describedSlot);
     h.has = in.has; h.cls = in.cls; h.name = in.name; h.item = in.item;
-    if (in.has) h.lastCls = in.cls;
+    if (in.has) {
+        h.lastCls = in.cls;
+        h.lastItem = in.item;
+        if (hand == Hand::Main) ++h.holdSeq;
+    }
     std::memcpy(h.relPos, in.relPos, sizeof(h.relPos));
     std::memcpy(h.relRot, in.relRot, sizeof(h.relRot));
     h.haveRel = in.has && hand == Hand::Main;
@@ -570,6 +582,16 @@ std::wstring HeldItem(uint8_t slot) {
     if (slot >= coop::players::kMaxPeers) return {};
     const SlotHand& h = g_hands[slot];
     return h.has ? h.item : std::wstring();
+}
+
+std::wstring LastHeldItem(uint8_t slot) {
+    if (slot >= coop::players::kMaxPeers) return {};
+    return g_hands[slot].lastItem;
+}
+
+uint32_t MainHoldSeq(uint8_t slot) {
+    if (slot >= coop::players::kMaxPeers) return 0;
+    return g_hands[slot].holdSeq;
 }
 
 void OnSlotDisconnected(uint8_t slot) {
