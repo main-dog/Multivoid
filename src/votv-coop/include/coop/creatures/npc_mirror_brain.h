@@ -73,6 +73,7 @@ uint32_t AdoptedKickSkips();
 // the mesh's AnimScriptInstance into the actor's `anim` property. Game thread.
 bool AttachMeshToComponent(void* actor, const wchar_t* parentCompName, bool snapToTarget);
 bool BindAnimInstance(void* actor, const wchar_t* animPropName = L"anim");
+bool SetOwnerToLocalPlayer(void* actor);
 
 // Register the watches and subscribe to the death seam, each once per process. Called every pump tick by the
 // install fanout, which is also the retry until each piece latches. Game thread.

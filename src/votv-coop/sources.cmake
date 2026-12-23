@@ -465,6 +465,7 @@ set(VOTVCOOP_SOURCES
     src/coop/gamefix/body_guard.cpp
     src/coop/gamefix/disc_eject_fix.cpp
     src/coop/gamefix/food_sleep_fix.cpp
+    src/coop/gamefix/panel_color_fix.cpp
     src/coop/interactables/physmods_sync.cpp
     src/coop/interactables/desk_panel_sync.cpp
     src/coop/interactables/oven_progress_sync.cpp

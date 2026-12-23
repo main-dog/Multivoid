@@ -9,6 +9,7 @@
 #include "coop/creatures/centipede_pups.h"
 #include "coop/element/death_seam.h"
 #include "coop/element/element.h"
+#include "coop/player/players_registry.h"
 
 #include "ue_wrap/actors/fossilhound.h"
 #include "ue_wrap/actors/zombie.h"
@@ -468,6 +469,7 @@ void SetUpPresentation(void* actor, Origin origin) {
         if (ownBeginPlayRan) ++g_adoptedKickSkips;
     } else if (krampusTable && ChainHasTable(cls, *krampusTable)) {
         ok = AttachMeshToComponent(actor, L"lag", /*snapToTarget=*/false);
+        ok = SetOwnerToLocalPlayer(actor) && ok;
         if (origin == Origin::Spawned)
             ue_wrap::votv_lib::AddHint(L"Krampus is here", 0, actor);
     } else if (tomtenisseTable && ChainHasTable(cls, *tomtenisseTable)) {
@@ -480,6 +482,7 @@ void SetUpPresentation(void* actor, Origin origin) {
     } else if (insomniacTable && ChainHasTable(cls, *insomniacTable)) {
         ok = AttachMeshToComponent(actor, L"SpringArm", /*snapToTarget=*/false);
         ok = BindAnimInstance(actor, L"anim") && ok;
+        ok = SetOwnerToLocalPlayer(actor) && ok;
     }
     UE_LOGI("npc_mirror_brain: %ls mirror brain off, presentation %s", R::ClassNameOf(actor).c_str(),
             ok ? "set up" : "incomplete");
@@ -505,6 +508,37 @@ bool AttachMeshToComponent(void* actor, const wchar_t* parentCompName, bool snap
     f.Set<uint8_t>(L"ScaleRule", rule);
     f.Set<bool>(L"bWeldSimulatedBodies", true);
     return ue_wrap::Call(mesh, f);
+}
+
+bool SetOwnerToLocalPlayer(void* actor) {
+    if (!actor || !R::IsLive(actor)) return false;
+    void* localPawn = coop::players::Registry::Get().Local();
+    if (!localPawn || !R::IsLive(localPawn)) {
+        localPawn = nullptr;
+        void* gsCdo = R::FindClassDefaultObject(P::name::GameplayStaticsClass);
+        void* getPawnFn = gsCdo ? R::FindFunction(R::ClassOf(gsCdo), L"GetPlayerPawn") : nullptr;
+        if (gsCdo && getPawnFn) {
+            ue_wrap::ParamFrame pf(getPawnFn);
+            if (pf.valid()) {
+                pf.Set<void*>(L"WorldContextObject", actor);
+                pf.Set<int32_t>(L"PlayerIndex", 0);
+                if (ue_wrap::Call(gsCdo, pf)) {
+                    void* pawn = pf.Get<void*>(L"ReturnValue");
+                    if (pawn && R::IsLive(pawn)) localPawn = pawn;
+                }
+            }
+        }
+    }
+    if (!localPawn) {
+        UE_LOGW("npc_mirror_brain: SetOwnerToLocalPlayer skipped for %ls -- no local pawn yet",
+                R::ClassNameOf(actor).c_str());
+        return false;
+    }
+    void* setOwnerFn = R::FindDispatchFunctionCached(R::ClassOf(actor), L"SetOwner");
+    ue_wrap::ParamFrame f(setOwnerFn);
+    if (!setOwnerFn || !f.valid()) return false;
+    f.Set<void*>(L"NewOwner", localPawn);
+    return ue_wrap::Call(actor, f);
 }
 
 bool BindAnimInstance(void* actor, const wchar_t* animPropName) {

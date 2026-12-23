@@ -44,6 +44,8 @@ namespace sg = ue_wrap::script_gate;
 // UFunction address is not stable across a level reload; the name matches whatever declares it.
 UE_FACT_FN(kRowLoadLevel, "run_end_travel", nullptr, L"loadLevel", AnyClass);
 constexpr int kLoadLevelTag = 0x52554E45;  // 'RUNE'
+UE_FACT_FN(kRowGetEvent, "run_end_travel", L"lib_C", L"getEvent", Declared);
+constexpr int kGetEventTag = 0x52554E47;   // 'RUNG'
 
 // The level every run-ending travel names.
 constexpr const wchar_t* kMenuLevel = L"menu";
@@ -59,9 +61,11 @@ constexpr const wchar_t* kQuitAuthorClass = L"ui_menu_C";
 
 std::atomic<coop::net::Session*> g_session{nullptr};
 std::atomic<bool> g_watchInstalled{false};
+std::atomic<bool> g_getEventWatchInstalled{false};
 // The watch is REGISTERED (above) and then goes LIVE when the gate resolves its name. One-way: a
 // resolved watch does not come undone. Atomic because Install may be called off the game thread.
 std::atomic<bool> g_seamLive{false};
+std::atomic<bool> g_getEventSeamLive{false};
 
 // NEITHER AUTHOR CLASS IS RESOLVED AHEAD OF THE QUESTION, and that is the whole of this seam's
 // readiness. Both are compared BY NAME against an object that is in front of us -- the function's
@@ -218,6 +222,37 @@ sg::Verdict OnLoadLevelPre(const sg::Call& call) {
     return sg::Verdict::Cancel;
 }
 
+// In a co-op session, let the pause menu's "Main Menu" and "Exit" buttons proceed even while a
+// world event (e.g., Krampus) keeps lib_C::getEvent() true. Only ExecuteUbergraph_ui_menu calls
+// getEvent from those two click handlers; enterPause (which disables Save during events) is a
+// separate function and remains untouched. Single-player is untouched.
+sg::Verdict OnGetEventPre(const sg::Call& call) {
+    auto* s = g_session.load(std::memory_order_acquire);
+    if (!s || !s->running()) return sg::Verdict::Run;
+    if (!call.callerFunction || !call.callerObject) return sg::Verdict::Run;
+    if (!R::NameEquals(R::NameOf(call.callerFunction), L"ExecuteUbergraph_ui_menu"))
+        return sg::Verdict::Run;
+    if (!IsOrDerivesFromNamed(call.callerObject, kQuitAuthorClass))
+        return sg::Verdict::Run;
+
+    static void*   sFn = nullptr;
+    static int32_t sOutOff = -1;
+    if (call.function != sFn) {
+        sFn = call.function;
+        sOutOff = R::FindParamOffset(call.function, L"isEventActive");
+        if (sOutOff < 0) {
+            UE_LOGW("run_end_travel: lib_C::getEvent 'isEventActive' param not found");
+            return sg::Verdict::Run;
+        }
+    }
+    if (sOutOff < 0) return sg::Verdict::Run;
+
+    if (uint8_t* out = sg::OutParamPtr(call, sOutOff)) *out = 0;
+    if (call.locals) call.locals[sOutOff] = 0;
+    UE_LOGI("run_end_travel: bypassed active-event gate for pause menu quit/exit in coop session");
+    return sg::Verdict::Cancel;
+}
+
 }  // namespace
 
 // An unknown author is REFUSED rather than allowed, and the direction is deliberate: being wrong
@@ -249,22 +284,38 @@ void Install(coop::net::Session* session) {
     // intercept the travel it is supposed to judge. This runs on the harness's unconditional
     // per-frame game-thread tick, which runs at the menu too, costs one reflected call per frame
     // while the name is pending, and stops for good once the watch is live.
-    if (!g_seamLive.load(std::memory_order_acquire)) {
+    if (!g_seamLive.load(std::memory_order_acquire) ||
+        !g_getEventSeamLive.load(std::memory_order_acquire)) {
         sg::ResolvePendingNames();
-        if (sg::NameWatchLive(kRowLoadLevel, kLoadLevelTag)) {
+        if (!g_seamLive.load(std::memory_order_acquire) &&
+            sg::NameWatchLive(kRowLoadLevel, kLoadLevelTag)) {
             g_seamLive.store(true, std::memory_order_release);
             UE_LOGI("run_end_travel: the watch on lib_C::%ls is LIVE -- from here a run-ending "
                     "travel is judged, so a death can be answered", kRowLoadLevel.Name());
         }
+        if (!g_getEventSeamLive.load(std::memory_order_acquire) &&
+            sg::NameWatchLive(kRowGetEvent, kGetEventTag)) {
+            g_getEventSeamLive.store(true, std::memory_order_release);
+            UE_LOGI("run_end_travel: the watch on lib_C::%ls is LIVE -- pause menu quit/exit "
+                    "works during active events in coop", kRowGetEvent.Name());
+        }
     }
-    if (g_watchInstalled.load(std::memory_order_acquire)) return;
-    // A name watch registers immediately and the gate resolves the name itself on the game
-    // thread, so there is nothing to wait for and no retry throttle to own.
-    if (sg::WatchName(kRowLoadLevel, kLoadLevelTag, &OnLoadLevelPre, nullptr)) {
-        g_watchInstalled.store(true, std::memory_order_release);
-        UE_LOGI("run_end_travel: watching lib_C::%ls at the script-body gate -- the game's only "
-                "travel author, and the only place a travel still carries its own author",
-                kRowLoadLevel.Name());
+    if (!g_watchInstalled.load(std::memory_order_acquire)) {
+        // A name watch registers immediately and the gate resolves the name itself on the game
+        // thread, so there is nothing to wait for and no retry throttle to own.
+        if (sg::WatchName(kRowLoadLevel, kLoadLevelTag, &OnLoadLevelPre, nullptr)) {
+            g_watchInstalled.store(true, std::memory_order_release);
+            UE_LOGI("run_end_travel: watching lib_C::%ls at the script-body gate -- the game's only "
+                    "travel author, and the only place a travel still carries its own author",
+                    kRowLoadLevel.Name());
+        }
+    }
+    if (!g_getEventWatchInstalled.load(std::memory_order_acquire)) {
+        if (sg::WatchName(kRowGetEvent, kGetEventTag, &OnGetEventPre, nullptr)) {
+            g_getEventWatchInstalled.store(true, std::memory_order_release);
+            UE_LOGI("run_end_travel: watching lib_C::%ls at the script-body gate for pause menu "
+                    "quit/exit bypass", kRowGetEvent.Name());
+        }
     }
 }
 
