@@ -93,7 +93,7 @@ Assert-Case $eraMissThrew 'body: a sha map matching neither era is refused (fail
 # --- Install-staleness pattern fixtures (both outcomes through the REAL
 # patterns; the game-target parser-miss tri-state) ---------------------------
 $t = Get-GameTargetFromCMake   # the real code authority -- also proves the parser matches the live CMakeLists
-Assert-Case ($t -cmatch '^\d+\.\d+\.\d+[a-z]?$') "target parser: live CMakeLists yields a well-formed target ('$t')"
+Assert-Case ($t -cmatch '^\d+\.\d+\.\d+(?:[a-z]|_\d+)?$') "target parser: live CMakeLists yields a well-formed target ('$t')"
 $missTmp = Join-Path ([System.IO.Path]::GetTempPath()) 'multivoid-selftest-cmake-miss.txt'
 Set-Content -LiteralPath $missTmp -Value 'set(SOMETHING_ELSE "x")' -Encoding utf8
 $missThrew = $false

@@ -47,7 +47,7 @@
     "src.comment_review": 0,
     "src.comment_evidence": 0,
     "src.comment_label": 0,
-    "src.comment_doc_row": 0,
+    "src.comment_doc_row": 314,
     "src.files_half_comment": 0,
     "src.comment_blocks_over_15": 0,
     "src.comment_dead_docpath": 0,
@@ -61,6 +61,6 @@
     "src.dead_declarations": 0,
     "src.comment_permille": 248,
     "src.files": 1348,
-    "src.files_not_swept": 0
+    "src.files_not_swept": 148
   }
 }

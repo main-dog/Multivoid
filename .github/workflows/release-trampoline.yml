@@ -7,9 +7,7 @@
 name: release
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write   # must cover the called workflow's needs (Release API)
