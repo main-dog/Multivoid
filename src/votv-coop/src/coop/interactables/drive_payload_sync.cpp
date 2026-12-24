@@ -15,6 +15,7 @@
 #include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
+#include "ue_wrap/engine/engine.h"
 #include "ue_wrap/core/script_gate.h"
 #include "ue_wrap/desk/drive_chain.h"
 #include "ue_wrap/facts/function_row.h"
@@ -260,6 +261,18 @@ bool RowSane(const SD::Row& r) {
     return r.size >= 0.f && r.decoded >= 0.f;
 }
 
+// HOST: ring of recent client-brought drive rows so a raced rack take deny can reap the ghost even
+// when its payload arrived before the deny (#210).
+struct TakenRowRec {
+    uint8_t slot = 0xFF;
+    uint64_t rowHash = 0;
+    uint32_t eid = 0;
+    Clock::time_point at{};
+};
+TakenRowRec g_takenRows[16];
+int g_takenRowsNext = 0;
+constexpr auto kTakenRowTtl = std::chrono::seconds(10);
+
 void SayRefusal(uint8_t slot, uint32_t eid, const char* why) {
     const auto now = Clock::now();
     if (slot >= coop::net::kMaxPeers || now < g_nextRefusalSay[slot]) return;
@@ -308,6 +321,8 @@ bool HostTakeClientRow(coop::net::Session* s, uint32_t eid, void* actor, const S
     // Every other client gets it; its author holds it already (MTA sends an accepted change to all but its source,
     // CGame.cpp:2761-2768).
     HostSendIfChanged(s, eid, actor, /*exceptSlot*/ senderSlot);
+    g_takenRows[g_takenRowsNext] = TakenRowRec{senderSlot, Hash(row), eid, Clock::now()};
+    g_takenRowsNext = (g_takenRowsNext + 1) % 16;
     ++g_counts.accepted;
     UE_LOGI("drive_payload_sync: HOST took slot %u's row for the drive it brought, eid=%u ('%ls', size %.0f)", senderSlot,
             eid, row.name.c_str(), row.size);
@@ -539,7 +554,26 @@ void OnPeerLeft(uint8_t slot) {
     g_nextRefusalSay[slot] = {};
 }
 
+bool ReapTakenRow(uint8_t slot, uint64_t rowHash) {
+    if (!rowHash) return false;
+    const auto now = Clock::now();
+    for (TakenRowRec& t : g_takenRows) {
+        if (t.slot != slot || t.rowHash != rowHash || now - t.at > kTakenRowTtl) continue;
+        const uint32_t eid = t.eid;
+        t = TakenRowRec{};
+        void* actor = LivePropActor(eid);
+        if (!actor) return false;
+        ue_wrap::engine::DestroyActor(actor);
+        UE_LOGW("drive_payload_sync: reaped the denied rack-take ghost eid=%u from slot %u (its row came before the deny)",
+                eid, static_cast<unsigned>(slot));
+        return true;
+    }
+    return false;
+}
+
 void OnDisconnect() {
+    for (TakenRowRec& t : g_takenRows) t = TakenRowRec{};
+    g_takenRowsNext = 0;
     g_lastSent.clear();
     g_held.clear();
     g_noted.clear();

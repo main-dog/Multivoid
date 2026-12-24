@@ -50,4 +50,8 @@ bool ReadRemoveWOrespawn(void* prop);
 // not resolve or dispatch. Game thread.
 bool CallSetPropProps(void* prop, bool isStatic, bool frozen, bool active, bool sleeping);
 
+// The game's own switch for a held/display prop: setIgnoreSave(ignore) keeps the actor out of
+// world saves (including a joiner's capture). False if unresolved or faulted. Game thread.
+bool CallSetIgnoreSave(void* prop, bool ignore);
+
 }  // namespace ue_wrap::prop

@@ -18,6 +18,7 @@
 #include "ue_wrap/core/script_gate.h"
 #include "ue_wrap/facts/function_row.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -72,6 +73,8 @@ struct HostRec {
     float    energy = 0.f;
     uint64_t sentMs = 0;
     bool     driven = false;
+    int32_t  lastPets = 0;
+    uint8_t  meowSeq = 0;
 };
 std::unordered_map<void*, HostRec> g_host;
 
@@ -85,6 +88,22 @@ void OnTickPost(const sg::Call& c) {
     if (r.idx != idx) r = HostRec{idx};
     if (r.eid == EL::kInvalidId) r.eid = EL::Registry::Get().EidForActor(k);  // once, then per record
     if (!Snapshot(k, r.eid, now)) return;
+    int32_t pets = 0;
+    const bool havePets = UK::ReadPets(k, pets);
+    bool meowEdge = false;
+    if (havePets) {
+        if (!r.sent) {
+            r.lastPets = pets;
+        } else if (pets > r.lastPets) {
+            ++r.meowSeq;
+            meowEdge = true;
+            r.lastPets = pets;
+        } else if (pets < r.lastPets) {
+            r.lastPets = pets;  // retriggerable delay reset `pets` to 0
+        }
+    }
+    now.meowSeq = r.meowSeq;
+    now.pets = static_cast<uint8_t>(pets > 0 ? std::min<int32_t>(pets - 1, 255) : 0);
     // The drive: held every pass while on (a hand that took it and let go is claimed again), let go
     // on the off edge.
     if (now.flags & KF::kActive) {
@@ -95,12 +114,15 @@ void OnTickPost(const sg::Call& c) {
         r.driven = false;
     }
     const uint64_t ms = coop::active_drive::NowMs();
-    const bool edge = !r.sent || now.flags != r.flags;
+    const bool edge = !r.sent || now.flags != r.flags || meowEdge;
     const bool step = std::fabs(now.energy - r.energy) >= kEnergyStep && ms - r.sentMs >= kEnergyPeriodMs;
     if (!edge && !step) return;
     if (now.elementId == 0 || now.elementId == static_cast<uint32_t>(EL::kInvalidId)) return;  // not enrolled yet
     if (s->connected()) s->SendReliable(coop::net::ReliableKind::KerfusState, &now, sizeof(now));
-    if (edge)
+    if (meowEdge)
+        UE_LOGI("kerfus_state: HOST Kerfus eid=%u meowanim (seq=%u pets=%d)", now.elementId,
+                static_cast<unsigned>(now.meowSeq), pets);
+    else if (edge)
         UE_LOGI("kerfus_state: HOST Kerfus eid=%u %s%s energy=%.1f", now.elementId,
                 (now.flags & KF::kActive) ? "ON" : "OFF", (now.flags & KF::kCharging) ? " charging" : "",
                 now.energy);
@@ -113,6 +135,7 @@ void OnTickPost(const sg::Call& c) {
 // ---- client --------------------------------------------------------------------------------------
 
 std::set<uint32_t> g_wrongClassSaid;  // eids a state named that are no Kerfus here (said once a session)
+std::unordered_map<uint32_t, uint8_t> g_clientMeowSeq;  // eid -> last seen host meowSeq
 
 // False while the Kerfus's mirror is not bound here: the state is held in bind_wait for its bind.
 bool Apply(const coop::net::KerfusStatePayload& p) {
@@ -133,6 +156,21 @@ bool Apply(const coop::net::KerfusStatePayload& p) {
     if (active != wasActive) {
         UK::RunUpd(k, false);
         UE_LOGI("kerfus_state: CLIENT Kerfus eid=%u %s (energy %.1f)", p.elementId, active ? "ON" : "OFF", p.energy);
+    }
+    auto mit = g_clientMeowSeq.find(p.elementId);
+    if (mit == g_clientMeowSeq.end()) {
+        g_clientMeowSeq[p.elementId] = p.meowSeq;
+    } else if (mit->second != p.meowSeq) {
+        mit->second = p.meowSeq;
+        if (active) {
+            // Clamp pets <= 49 so the client plays the exact cute face + rising meow pitch
+            // without ever spawning a duplicate explosion_C (host owns the >50 explosion).
+            const int32_t clampedPets = std::min<int32_t>(p.pets, 49);
+            UK::WritePets(k, clampedPets);
+            const bool played = UK::RunMeowAnim(k);
+            UE_LOGI("kerfus_state: CLIENT Kerfus eid=%u meowanim (seq=%u pets=%d played=%d)",
+                    p.elementId, static_cast<unsigned>(p.meowSeq), clampedPets, played ? 1 : 0);
+        }
     }
     return true;
 }
@@ -164,9 +202,12 @@ void OnPeerWorldReady(int slot) {
         if (!R::IsLiveByIndex(k, it->second.idx)) { it = g_host.erase(it); continue; }
         coop::net::KerfusStatePayload p{};
         if (Snapshot(k, it->second.eid, p) && p.elementId != 0 &&
-            p.elementId != static_cast<uint32_t>(EL::kInvalidId) &&
-            s->SendReliableToSlot(slot, coop::net::ReliableKind::KerfusState, &p, sizeof(p)))
-            ++sent;
+            p.elementId != static_cast<uint32_t>(EL::kInvalidId)) {
+            p.meowSeq = it->second.meowSeq;
+            p.pets = 0;
+            if (s->SendReliableToSlot(slot, coop::net::ReliableKind::KerfusState, &p, sizeof(p)))
+                ++sent;
+        }
         ++it;
     }
     if (sent) UE_LOGI("kerfus_state: slot %d's world is up -- sent %d Kerfus state(s)", slot, sent);
@@ -201,6 +242,7 @@ bool HostKnows(uint32_t eid) {
 void OnDisconnect() {
     g_host.clear();
     g_wrongClassSaid.clear();
+    g_clientMeowSeq.clear();
 }
 
 }  // namespace coop::kerfus_state

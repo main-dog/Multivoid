@@ -138,5 +138,7 @@ CargoWrite WriteCargo(void* drone, const std::vector<CargoItem>& items);
 // not resolve or the call fails. Game thread.
 bool DropSack(void* drone);
 bool PutSackOn(void* drone, void* sack);
+bool ReadSackBoxLocation(void* drone, FVector& out);
+bool ReadSackState(void* drone, bool& hasSack, bool& sackInteract);
 
 }  // namespace ue_wrap::drone

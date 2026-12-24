@@ -15,6 +15,7 @@
 
 #include "coop/player/run_end_travel.h"
 
+#include "coop/comms/chat_feed.h"
 #include "coop/config/config.h"
 #include "coop/config/config_registry.h"
 #include "coop/net/session.h"
@@ -22,11 +23,15 @@
 #include "coop/player/players_registry.h"
 #include "coop/world/evil_ending.h"
 #include "coop/session/net_pump.h"
+#include "ue_wrap/core/component_calls.h"
+#include "ue_wrap/core/field_io.h"
 #include "ue_wrap/core/game_thread.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/script_gate.h"
+#include "ue_wrap/engine/world_identity.h"
 #include "ue_wrap/facts/function_row.h"
+#include "ue_wrap/world/world_singleton.h"
 
 #include <windows.h>
 
@@ -47,8 +52,9 @@ constexpr int kLoadLevelTag = 0x52554E45;  // 'RUNE'
 UE_FACT_FN(kRowGetEvent, "run_end_travel", L"lib_C", L"getEvent", Declared);
 constexpr int kGetEventTag = 0x52554E47;   // 'RUNG'
 
-// The level every run-ending travel names.
+// The level every run-ending travel names, and the main gameplay map.
 constexpr const wchar_t* kMenuLevel = L"menu";
+constexpr const wchar_t* kMainMap = L"untitled_1";
 
 // The class that owns the travel author, and the discriminator against its namesake.
 constexpr const wchar_t* kTravelAuthorClass = L"lib_C";
@@ -83,9 +89,53 @@ std::atomic<unsigned long long> g_seen{0};
 std::atomic<unsigned long long> g_menuSeen{0};
 std::atomic<unsigned long long> g_cancelled{0};
 
-// Rate latch for the sub-level line: a trigger volume can fire its travel more than once, and this
-// seam does not act on those at all, so they are logged as a trail rather than per call.
+// Rate latch for the sub-level lines: a trigger volume can fire its travel more than once.
 unsigned long long g_subLevelLogged = 0;
+
+// insomniac_C and skullzone_C blank GameInstance.slotName before travelling; cache the last non-empty value.
+std::wstring g_slotName;
+unsigned long long g_slotNameNextMs = 0;
+
+int32_t SlotNameOffset(void* gameInstance) {
+    return R::FindPropertyOffset(R::ClassOf(gameInstance), L"slotName");
+}
+
+constexpr const wchar_t* kTripAuthors[] = {L"puddle_C", L"insomniac_C"};
+
+bool IsOrDerivesFromNamed(void* obj, const wchar_t* className);
+
+bool IsTripAuthor(void* author) {
+    for (const wchar_t* c : kTripAuthors)
+        if (IsOrDerivesFromNamed(author, c)) return true;
+    return false;
+}
+
+void RefuseSubLevelTravel(const R::FName& level, void* author) {
+    g_cancelled.fetch_add(1, std::memory_order_relaxed);
+    coop::death_revive::NoteSubLevelTravelRefused();
+    const unsigned long long n = ++g_subLevelLogged;
+    const bool say = n <= 8 || (n % 50) == 0;
+    if (say)
+        UE_LOGW("run_end_travel: REFUSED lib_C::loadLevel(\"%ls\") authored by %ls (#%llu) -- a session holds "
+                "one world, so the player stays in it", R::ToString(level).c_str(), R::ClassNameOf(author).c_str(), n);
+    void* const trip = IsTripAuthor(author) ? author : nullptr;
+    const int32_t tripIdx = trip ? R::InternalIndexOf(trip) : -1;
+    ue_wrap::game_thread::Post([say, trip, tripIdx] {
+        if (trip && R::IsLiveByIndex(trip, tripIdx) && IsTripAuthor(trip)) {
+            const bool ended = ue_wrap::component_calls::CallParamlessNamed(trip, L"K2_DestroyActor");
+            UE_LOGI("run_end_travel: the %ls that came for the player ended with its trip ok=%d",
+                    R::ClassNameOf(trip).c_str(), ended ? 1 : 0);
+        }
+        void* gi = ue_wrap::world_singleton::GameInstance();
+        const int32_t off = gi ? SlotNameOffset(gi) : -1;
+        if (off >= 0 && !g_slotName.empty() && ue_wrap::field_io::ReadFStringAt(gi, off).empty()) {
+            const bool ok = ue_wrap::field_io::WriteFStringField(gi, off, g_slotName);
+            UE_LOGI("run_end_travel: restored blanked GameInstance.slotName ok=%d", ok ? 1 : 0);
+        }
+        if (say)
+            coop::chat_feed::Push(L"That way is closed while playing together.", coop::chat_feed::Keep::Transient);
+    });
+}
 
 // One-shot warnings, so a permanent shortfall says so once instead of once per travel.
 bool g_saidNoRevive = false;
@@ -163,14 +213,13 @@ sg::Verdict OnLoadLevelPre(const sg::Call& call) {
     void* author = *reinterpret_cast<void* const*>(call.locals + sAuthorOff);
 
     if (!R::NameEquals(level, kMenuLevel)) {
-        // A sub-level travel (sl_*, the map transitions). It is not this seam's to refuse -- and
-        // it will still end the session for the peer that takes it, which is a separate open
-        // question, so the trail is left deliberately.
-        const unsigned long long n = ++g_subLevelLogged;
-        if (n <= 8 || (n % 50) == 0) {
-            UE_LOGI("run_end_travel: lib_C::loadLevel(\"%ls\") authored by %ls (#%llu) -- not the "
-                    "menu, so not judged here; a sub-level travel still ends this peer's session",
-                    R::ToString(level).c_str(), R::ClassNameOf(author).c_str(), n);
+        // Sub-level travels (e.g. sl_caves, backrooms) end the session in a single-world co-op game:
+        // refuse while running in Gameplay so both host and clients stay connected (VOTV-MP/Multivoid#380).
+        coop::net::Session* s = g_session.load(std::memory_order_acquire);
+        if (s && s->running() && !R::NameEquals(level, kMainMap) &&
+            ue_wrap::world_identity::CurrentWorldKind() == ue_wrap::world_identity::WorldKind::Gameplay) {
+            RefuseSubLevelTravel(level, author);
+            return sg::Verdict::Cancel;
         }
         return sg::Verdict::Run;
     }
@@ -331,9 +380,19 @@ void Tick() {
     // `death_revive` never has to name this module back. The readiness itself is settled in
     // Install, which runs before a session exists; this tick only publishes it.
     coop::death_revive::NoteRunEndSeamReady(g_seamLive.load(std::memory_order_acquire));
+    const unsigned long long nowMs = ::GetTickCount64();
+    if (nowMs < g_slotNameNextMs) return;
+    g_slotNameNextMs = nowMs + 1000;
+    void* gi = ue_wrap::world_singleton::GameInstance();
+    const int32_t off = gi ? SlotNameOffset(gi) : -1;
+    if (off < 0) return;
+    std::wstring name = ue_wrap::field_io::ReadFStringAt(gi, off);
+    if (!name.empty()) g_slotName = std::move(name);
 }
 
 void OnSessionStart() {
+    g_slotName.clear();
+    g_slotNameNextMs = 0;
     // Nothing world-scoped is carried across sessions, and this lane now holds nothing that is:
     // both authors are judged by name against the object in hand. What is reset is the counters
     // and the one-shot warnings. The watch itself is process-wide and outlives a session.

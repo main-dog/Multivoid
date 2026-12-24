@@ -17,7 +17,9 @@
 
 #include "ue_wrap/devices/drone.h"
 #include "ue_wrap/core/log.h"
+#include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/types.h"  // FVector, FRotator, NormalizeAxis
+#include "ue_wrap/engine/engine.h"
 
 #include <atomic>
 #include <chrono>
@@ -310,6 +312,38 @@ void Tick() {
 }
 
 int HostActive() { return g_m.hostActive; }
+
+bool OnSackDestroyReceived(void* actor) {
+    constexpr float kSackHookReach = 300.0f;
+    static void* s_sackCls = nullptr;
+    if (!s_sackCls) s_sackCls = ue_wrap::reflection::FindClass(L"prop_dronesack_C");
+    if (!actor || !s_sackCls || ue_wrap::reflection::ClassOf(actor) != s_sackCls) return false;
+    auto* s = g_session.load(std::memory_order_acquire);
+    if (!s || !s->connected()) return false;
+    if (s->role() != coop::net::Role::Host) {
+        int32_t off = -1;
+        uint8_t mask = 0;
+        if (ue_wrap::reflection::FindBoolProperty(ue_wrap::reflection::ClassOf(actor), L"takenByDrone", off, mask)) {
+            static_cast<uint8_t*>(actor)[off] |= mask;
+            UE_LOGI("drone_sync: CLIENT marked destroyed drone sack as takenByDrone (#160)");
+        }
+        return false;
+    }
+    void* const drone = D::Find();
+    bool hasSack = true, interact = false;
+    ue_wrap::FVector box{}, at{};
+    if (!drone || !D::ReadSackState(drone, hasSack, interact) || hasSack || !interact ||
+        !D::ReadSackBoxLocation(drone, box) || !ue_wrap::engine::TryGetActorLocation(actor, at))
+        return false;
+    const float dx = at.X - box.X, dy = at.Y - box.Y, dz = at.Z - box.Z;
+    if (dx * dx + dy * dy + dz * dz > kSackHookReach * kSackHookReach) return false;
+    const bool ran = D::PutSackOn(drone, actor);
+    bool now = false;
+    D::ReadSackState(drone, now, interact);
+    UE_LOGI("drone_sync: HOST hooked client drone sack onto drone (putSackOn ran=%d hasSack=%d)",
+            ran ? 1 : 0, now ? 1 : 0);
+    return ran && now;
+}
 
 void OnDisconnect() {
     if (g_m.suppressed) {

@@ -17,8 +17,8 @@
 
 namespace coop::props::prop_record_wire {
 
-// One record's bytes, at most: 16 times the largest record measured on the wire.
-inline constexpr size_t kMaxRecordBytes = 4096;
+// One record's bytes, at most: raised from 4096 to fit zip drives and complex props (VOTV-MP/Multivoid#377).
+inline constexpr size_t kMaxRecordBytes = 32768;
 // The longest prop name a request may carry (the game's own are short): a longer one is refused before any engine call.
 inline constexpr size_t kMaxPutNameChars = 128;
 

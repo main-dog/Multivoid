@@ -349,7 +349,9 @@ void TickHost(net::Session* s) {
         // Evict partial assemblies whose remaining chunks never arrived.
         for (auto it = so.assembly.begin(); it != so.assembly.end();) {
             if (now - it->second.lastMs > kAssemblyTimeoutMs) {
-                UE_LOGW("order_sync: dropping stale partial order assembly (slot %d)", slot);
+                UE_LOGW("order_sync: dropping stale partial order assembly (slot %d id=%u)", slot, it->first);
+                Refuse(s, static_cast<uint8_t>(slot), it->first,
+                       net::OrderRefusedReason::CommitFailed, L"order chunks timed out");
                 it = so.assembly.erase(it);
             } else {
                 ++it;
@@ -452,12 +454,14 @@ void OnReliable(const void* payload, int len, uint8_t senderSlot) {
     auto itA = so.assembly.find(h.orderId);
     if (itA == so.assembly.end()) {
         if (h.baseIndex != 0) {
-            UE_LOGW("order_sync: first chunk baseIndex=%u != 0 (lost head) -- drop", h.baseIndex);
+            UE_LOGW("order_sync: first chunk baseIndex=%u != 0 (lost head) -- refusing id=%u", h.baseIndex, h.orderId);
+            Refuse(s, senderSlot, h.orderId, net::OrderRefusedReason::CommitFailed, L"lost first order chunk");
             return;
         }
         if (so.assembly.size() >= kMaxAssembly) {
-            UE_LOGW("order_sync: slot %u assembly table full (%zu) -- drop new order", senderSlot,
-                    so.assembly.size());
+            UE_LOGW("order_sync: slot %u assembly table full (%zu) -- refusing new order id=%u", senderSlot,
+                    so.assembly.size(), h.orderId);
+            Refuse(s, senderSlot, h.orderId, net::OrderRefusedReason::CommitFailed, L"too many pending orders");
             return;
         }
         Assembly a;
@@ -467,8 +471,9 @@ void OnReliable(const void* payload, int len, uint8_t senderSlot) {
     }
     Assembly& a = itA->second;
     if (h.baseIndex != static_cast<uint16_t>(a.rowNames.size()) || h.totalItems != a.totalItems) {
-        UE_LOGW("order_sync: chunk out-of-order/mismatch (base=%u have=%zu total=%u/%u) -- drop assembly",
-                h.baseIndex, a.rowNames.size(), h.totalItems, a.totalItems);
+        UE_LOGW("order_sync: chunk out-of-order/mismatch (base=%u have=%zu total=%u/%u) -- refusing id=%u",
+                h.baseIndex, a.rowNames.size(), h.totalItems, a.totalItems, h.orderId);
+        Refuse(s, senderSlot, h.orderId, net::OrderRefusedReason::CommitFailed, L"order chunks out of order");
         so.assembly.erase(itA);
         return;
     }
@@ -477,8 +482,9 @@ void OnReliable(const void* payload, int len, uint8_t senderSlot) {
 
     if (a.rowNames.size() >= a.totalItems) {
         if (so.pending.size() >= kMaxPending) {
-            UE_LOGW("order_sync: slot %u pending-commit queue full (%zu) -- drop completed order",
-                    senderSlot, so.pending.size());
+            UE_LOGW("order_sync: slot %u pending-commit queue full (%zu) -- refusing completed order id=%u",
+                    senderSlot, so.pending.size(), h.orderId);
+            Refuse(s, senderSlot, h.orderId, net::OrderRefusedReason::CommitFailed, L"order queue full");
             so.assembly.erase(itA);
             return;
         }

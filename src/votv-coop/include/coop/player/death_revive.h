@@ -52,6 +52,9 @@ void NoteRunEndCancelled(void* author, const wchar_t* authorClass, bool authorIs
 // is cleared over the cleanup window. Any thread.
 void NotePeerPuppetRunEndCancelled();
 
+// A sub-level travel (e.g. sl_caves) was refused in a live session: clear its black screen and pause. Any thread.
+void NoteSubLevelTravelRefused();
+
 // The unconditional watchdog, driven from the thread that POSTS the pump composite rather than
 // from inside it -- a lens found it riding in the composite, where a stalled game thread stops
 // the watchdog and the task it watches together. If a travel was cancelled and no revive has run

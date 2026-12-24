@@ -33,6 +33,13 @@ struct PawnField {
 };
 PawnField g_pawn;
 
+// The pet counter: its `pets` (IntProperty).
+struct PetsField {
+    State   s;
+    int32_t petsOff = -1;
+};
+PetsField g_pets;
+
 // Latches `s` on the result and names a missing field once.
 bool Settle(State& s, bool ok, const char* missing, const char* group) {
     s.latch = ok ? 1 : -1;
@@ -61,6 +68,13 @@ bool ResolvePawn(void* k) {
     if (!k || !IsKerfus(k)) return false;  // not tried: a Kerfus names the layout
     g_pawn.pawnOff = R::FindPropertyOffset(R::ClassOf(k), L"pawn");
     return Settle(g_pawn.s, g_pawn.pawnOff >= 0, "pawn", "navigation pawn");
+}
+
+bool ResolvePets(void* k) {
+    if (g_pets.s.latch != 0) return g_pets.s.latch > 0;
+    if (!k || !IsKerfus(k)) return false;
+    g_pets.petsOff = R::FindPropertyOffset(R::ClassOf(k), L"pets");
+    return Settle(g_pets.s, g_pets.petsOff >= 0, "pets", "pet counter");
 }
 
 uint8_t* At(void* k, int32_t off) { return static_cast<uint8_t*>(k) + off; }
@@ -130,6 +144,18 @@ bool WriteEnergy(void* k, float energy) {
     return true;
 }
 
+bool ReadPets(void* k, int32_t& pets) {
+    if (!ResolvePets(k)) return false;
+    pets = *reinterpret_cast<const int32_t*>(At(k, g_pets.petsOff));
+    return true;
+}
+
+bool WritePets(void* k, int32_t pets) {
+    if (!ResolvePets(k)) return false;
+    *reinterpret_cast<int32_t*>(At(k, g_pets.petsOff)) = pets;
+    return true;
+}
+
 void* NavPawn(void* k) {
     if (!ResolvePawn(k)) return nullptr;
     void* pawn = *reinterpret_cast<void* const*>(At(k, g_pawn.pawnOff));
@@ -141,6 +167,13 @@ bool RunUpd(void* k, bool skipFace) {
     if (!fn) return false;
     ue_wrap::ParamFrame f(fn);
     return f.valid() && f.Set<bool>(L"skipFace", skipFace) && ue_wrap::Call(k, f);
+}
+
+bool RunMeowAnim(void* k) {
+    void* fn = k ? R::FindDispatchFunctionCached(R::ClassOf(k), L"meowanim") : nullptr;
+    if (!fn) return false;
+    ue_wrap::ParamFrame f(fn);
+    return f.valid() && ue_wrap::Call(k, f);
 }
 
 bool RunActionOptionIndex(void* k, void* player, uint8_t action) {

@@ -32,6 +32,8 @@ bool ReadCharging(void* k, bool& on);
 bool WriteCharging(void* k, bool on);
 bool ReadEnergy(void* k, float& energy);
 bool WriteEnergy(void* k, float energy);
+bool ReadPets(void* k, int32_t& pets);
+bool WritePets(void* k, int32_t pets);
 
 // Its navigation pawn (`pawn`): the Character its BeginPlay spawns 40 cm above it and welds onto its body, whose
 // AI controller finds the path its wheel drives along. Null when not spawned, not live, or the field did not
@@ -40,6 +42,10 @@ void* NavPawn(void* k);
 
 // The game's own refresh after `active` changes: upd(skipFace) -- the face, the sounds, the camera.
 bool RunUpd(void* k, bool skipFace);
+
+// The game's own meow + cute-face montage (`meowanim`): increments `pets`, plays `meow` cue, and
+// triggers `kefrus_face_skeleton_montage` ("meow"). Game thread.
+bool RunMeowAnim(void* k);
 
 // Its E-press as `player` makes it: actionOptionIndex(player, action), action 8 the on/off. The verbs
 // read no player, so a null one runs too. False when the call did not resolve or its body faulted.

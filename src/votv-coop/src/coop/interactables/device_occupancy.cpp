@@ -360,6 +360,27 @@ void Tick() {
         return;
     }
 
+    // Ragdoll/faint/death: release any held device claim immediately and block new claims while down (#61).
+    bool isRagdoll = false, dead = false;
+    if (ue_wrap::engine::ReadMainPlayerRagdollState(local, isRagdoll, dead) && (isRagdoll || dead)) {
+        if (!g_localKey.empty()) {
+            UE_LOGI("device_occupancy: local %s while holding '%ls' -- releasing",
+                    dead ? "died" : "ragdolled", g_localKey.c_str());
+            DS::ForceExitInterface(local);
+            if (s->role() == coop::net::Role::Host) {
+                std::lock_guard<std::mutex> lk(g_mutex);
+                g_busy.erase(g_localKey);
+            }
+            if (s->connected()) SendClaim(s, g_localKey, LocalSlot(), false);
+            ClaimEnded(g_localKey);
+            g_localKey.clear();
+        }
+        g_localWidget = nullptr;
+        g_pendingSend = false;
+        g_holdPending = false;
+        return;
+    }
+
     const uint8_t mySlot = LocalSlot();
 
     // The pending claim retry: the rising edge fired before the slot was assigned or before the

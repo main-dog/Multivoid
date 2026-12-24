@@ -8,6 +8,7 @@
 #include "coop/props/prop_echo_suppress.h"
 #include "coop/props/prop_lifecycle.h"  // the two prop families never on the wire (ResolveHandClass)
 #include "ue_wrap/actors/prop.h"
+#include "ue_wrap/actors/prop_flags.h"
 #include "ue_wrap/core/fname_utils.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/object_index.h"
@@ -37,7 +38,8 @@ struct Mirror {
     std::wstring name;
     int32_t      puppetIdx = -1;     // the puppet we attached to (re-attach on respawn)...
     int32_t      puppetSerial = 0;   // ...and its slot's serial: a successor in the slot is a new puppet
-    bool         failed = false;     // the spawn of cls/name on this puppet failed; actor is null
+    bool         failed = false;     // cls/name on this puppet is not built again (spawn failed or self-destroyed)
+    bool         holdSaid = false;   // a step of HoldCopy that failed for this copy was logged
 };
 Mirror g_mirrors[coop::players::kMaxPeers];     // GT-only: the main hands'
 Mirror g_offMirrors[coop::players::kMaxPeers];  // GT-only: the off hands'
@@ -151,11 +153,23 @@ void SpawnMirror(Hand hand, uint8_t slot, void* puppetActor) {
     }
     E::SetActorSimulatePhysics(actor, false);
     E::SetActorEnableCollision(actor, false);
-    // The off hand's item sits where the game puts it: snapped to the puppet's weapon_off. A puppet without one
-    // leaves it at the puppet's location, still display-only.
-    if (hand == Hand::Off) {
+    const bool unsaved = ue_wrap::prop::CallSetIgnoreSave(actor, true);
+    bool attached = false;
+    // Main hand: attach to puppet actor (KeepWorld) so held-sensitive props like Erie Plush see
+    // GetAttachParentActor() == puppet instead of treating themselves as dropped and cloning into
+    // live NPCs (VOTV-MP/Multivoid#435). DriveMirror still updates the visual hold pose every tick.
+    if (hand == Hand::Main) {
+        void* parent = nullptr;
+        if (E::GetAttachParentActor(actor, parent) && parent == puppetActor) {
+            attached = true;
+        } else {
+            E::AttachActorToActorKeepWorld(actor, puppetActor, false);
+            attached = E::GetAttachParentActor(actor, parent) && parent == puppetActor;
+        }
+    } else {
         void* const comp = OffHandComponent(puppetActor);
-        if (!comp || !E::AttachActorToComponentSocket(actor, comp, nullptr))
+        attached = comp && E::AttachActorToComponentSocket(actor, comp, nullptr);
+        if (!attached)
             UE_LOGW("hand_item: slot %u off-hand mirror '%ls' not attached (weapon_off %s)",
                     static_cast<unsigned>(slot), want.cls.c_str(), comp ? "refused the attach" : "did not resolve");
     }
@@ -167,6 +181,13 @@ void SpawnMirror(Hand hand, uint8_t slot, void* puppetActor) {
     m.name = want.name;
     m.puppetIdx = R::InternalIndexOf(puppetActor);
     m.puppetSerial = R::AllocateSlotSerial(m.puppetIdx);
+    if ((!unsaved || (hand == Hand::Main && !attached)) && !m.holdSaid) {
+        m.holdSaid = true;
+        UE_LOGW("hand_item: slot %u %s-hand copy '%ls' not held like native (%s%s)",
+                static_cast<unsigned>(slot), HandName(hand), want.cls.c_str(),
+                unsaved ? "" : "not excluded from save; ",
+                (hand == Hand::Main && !attached) ? "not attached to puppet" : "");
+    }
     UE_LOGI("hand_item: slot %u %s-hand mirror SPAWNED cls='%ls' name='%ls' (display-only, %s)",
             static_cast<unsigned>(slot), HandName(hand), want.cls.c_str(), want.name.c_str(),
             hand == Hand::Main ? "view-anchored" : "on weapon_off");
@@ -193,6 +214,14 @@ void TickOne(Hand hand, uint8_t slot, coop::RemotePlayer* pup, void* puppetActor
     const bool sameWant = ::_wcsicmp(m.cls.c_str(), want.cls.c_str()) == 0 && m.name == want.name &&
                           m.puppetIdx == pupIdx &&
                           R::SlotSerial(pupIdx) == m.puppetSerial;
+    if (m.actor && !mirrorLive && sameWant) {
+        UE_LOGW("hand_item: slot %u %s-hand copy '%ls' destroyed itself or was consumed -- not respawning until item/puppet changes",
+                static_cast<unsigned>(slot), HandName(hand), m.cls.c_str());
+        m.actor = nullptr;
+        m.idx = -1;
+        m.failed = true;
+        return;
+    }
     if (mirrorLive && sameWant) {
         // Steady state: the main hand's is re-commanded to the view hold; the off hand's rides weapon_off.
         if (hand == Hand::Main) coop::hand_item_pose::DriveMirror(m.actor, pup, want.relPos, want.relRot);

@@ -9,6 +9,7 @@
 // convert paths share it). Game thread only (the event drain and the quiescence sweep); no
 // mutex.
 
+#include "coop/interactables/drone_sync.h"
 #include "coop/props/remote_prop.h"
 #include "remote_prop_internal.h"  // impl-private (src-local), NOT under include/
 
@@ -146,6 +147,7 @@ void DestroyResolvedLocalActor_(void* actor, const std::wstring& keyW,
     // GC), and a rooted pending-kill actor would leak its object-array slot forever. A harmless
     // no-op on a save-loaded native or a keyed prop.
     coop::trash_mirror::Unpin(actor);
+    if (coop::drone_sync::OnSackDestroyReceived(actor)) return;
     R::CallFunction(actor, g_destroyActorFn, nullptr);
 }
 
@@ -339,6 +341,7 @@ void ConsumeLocalActor(void* actor) {
     // the root keeps it alive, a live orphan. The same release the authoritative destroy path
     // does; a no-op on an unpinned game native.
     coop::trash_mirror::Unpin(actor);
+    if (coop::drone_sync::OnSackDestroyReceived(actor)) return;
     R::CallFunction(actor, g_destroyActorFn, nullptr);
 }
 

@@ -13,6 +13,7 @@
 #include "ue_wrap/core/call.h"
 #include "ue_wrap/engine/engine.h"
 #include "ue_wrap/engine/engine_attach.h"
+#include "ue_wrap/engine/engine_component.h"
 #include "ue_wrap/core/fname_utils.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/object_index.h"
@@ -374,6 +375,25 @@ bool PutSackOn(void* drone, void* sack) {
     f.Set<void*>(L"sack", sack);
     f.Set<void*>(L"velocityComponent", E::RootComponentOf(sack));
     return Call(drone, f);
+}
+
+bool ReadSackBoxLocation(void* drone, FVector& out) {
+    const int32_t off = drone ? R::FindPropertyOffset(R::ClassOf(drone), L"sackPhys") : -1;
+    void* const box = off >= 0 ? *reinterpret_cast<void**>(reinterpret_cast<char*>(drone) + off) : nullptr;
+    return box && R::IsLive(box) && E::TryGetComponentLocation(box, out);
+}
+
+bool ReadSackState(void* drone, bool& hasSack, bool& sackInteract) {
+    if (!drone) return false;
+    int32_t hOff = -1, iOff = -1;
+    uint8_t hMask = 0, iMask = 0;
+    if (!R::FindBoolProperty(R::ClassOf(drone), L"hasSack", hOff, hMask) ||
+        !R::FindBoolProperty(R::ClassOf(drone), L"sackInteract", iOff, iMask))
+        return false;
+    const auto* o = static_cast<const uint8_t*>(drone);
+    hasSack = (o[hOff] & hMask) != 0;
+    sackInteract = (o[iOff] & iMask) != 0;
+    return true;
 }
 
 }  // namespace ue_wrap::drone

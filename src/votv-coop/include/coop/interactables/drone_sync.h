@@ -47,4 +47,8 @@ void OnDisconnect();
 // thread.
 int HostActive();
 
+// Handle another peer's destroy of prop_dronesack_C (#160): on HOST, hook onto the drone via
+// putSackOn if near sackPhys; on CLIENT, mark takenByDrone so ReceiveDestroyed does not scold/respawn.
+bool OnSackDestroyReceived(void* actor);
+
 }  // namespace coop::drone_sync

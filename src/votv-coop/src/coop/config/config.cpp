@@ -480,7 +480,7 @@ float FloatFromRaw(const config_registry::Row* row, bool have, const std::string
     if (!have) return row->defF;
     double v = 0;
     if (!ParseWholeDouble(CookIniValue(raw, false), v)) return row->defF;
-    if (v < row->lo || v > row->hi) return row->defF;
+    if (!(v >= row->lo && v <= row->hi)) return row->defF;  // NaN fails both bounds -> default (#453)
     return static_cast<float>(v);
 }
 std::string EnumFromRaw(const config_registry::Row* row, bool have, const std::string& raw) {

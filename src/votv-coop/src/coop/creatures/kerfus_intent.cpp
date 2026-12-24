@@ -13,6 +13,7 @@
 #include "coop/player/players_registry.h"
 #include "coop/player/roster_ledger.h"  // PerSlotState
 #include "coop/props/active_drive.h"
+#include "coop/requester_feedback/requester_feedback.h"  // route addHint ("no broken server", "active") to client
 
 #include "ue_wrap/actors/kerfus.h"
 #include "ue_wrap/core/log.h"
@@ -189,12 +190,19 @@ bool Execute(coop::net::Session& s, const coop::net::KerfusIntentPayload& p, uin
                 static_cast<unsigned>(p.action), p.elementId, subj ? "no Kerfus" : EL::OutcomeName(subj.outcome));
         return true;
     }
+    if (!coop::requester_feedback::Ready() && !coop::requester_feedback::Refused()) return false;
     void* k = subj.actor;
     // The verbs read neither the player nor the hit (bp_cfg: no read of either in the ubergraph), so the
     // host's own player stands in; the Kerfus's own guards (energy, on, possessed) judge the press.
+    // Run inside requester_feedback::Scope so findBrokenServer's addHint ("Kerfur cannot find broken server" /
+    // "This kerfur is active") goes to the requesting client's screen instead of the host's.
     g_runningKerfus = k;
     g_runningSlot = slot;
-    const bool ran = UK::RunActionOptionIndex(k, coop::players::Registry::Get().Local(), p.action);
+    bool ran = false;
+    {
+        coop::requester_feedback::Scope feedback(slot, 0);
+        ran = UK::RunActionOptionIndex(k, coop::players::Registry::Get().Local(), p.action);
+    }
     g_runningKerfus = nullptr;
     g_runningSlot = 0;
     if (!ran) {

@@ -53,6 +53,10 @@ void OnPeerLeft(uint8_t slot);
 // The session's end: nothing held, sent or noted.
 void OnDisconnect();
 
+// HOST: reap a client's denied rack-take ghost whose row arrived before the rack take deny (#210).
+// Destroys the host's copy so every peer drops it. Game thread.
+bool ReapTakenRow(uint8_t slot, uint64_t rowHash);
+
 // [dev] CLIENT: send `actor`'s row to the host as its own, as a modified client would for a drive it did not bring:
 // the drive drill's measure of the host's refusal. False when unsent. Game thread.
 bool DevClaimRow(void* actor);

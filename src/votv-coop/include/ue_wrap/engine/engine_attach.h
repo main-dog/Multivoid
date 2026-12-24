@@ -16,6 +16,10 @@ namespace ue_wrap::engine {
 // DetachActorFromParent reverses it. Game thread.
 bool AttachActorToComponentSocket(void* actor, void* component, const wchar_t* socket);
 
+// Attach `actor` to `parentActor` via AActor::K2_AttachToActor (KeepWorld rules), so
+// GetAttachParentActor reports `parentActor`. Game thread.
+bool AttachActorToActorKeepWorld(void* actor, void* parentActor, bool weld);
+
 bool DetachActorFromParent(void* actor);
 
 // AActor::GetAttachParentActor: the actor `actor`'s root is attached to, or null in `parent` when it is attached to

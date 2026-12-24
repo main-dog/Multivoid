@@ -43,22 +43,32 @@ std::wstring TimestampNow() {
     return buf;
 }
 
-// Keep only the newest kKeepBackups timestamped dirs under coop_backup\.
-// Names are zero-padded timestamps, so lexicographic sort == chronological.
+// Keep only the newest kKeepBackups complete dirs and 1 _partial dir under coop_backup\.
+// Partial backups never push complete backups out (#446).
 void PruneOld(const fs::path& backupRoot) {
+    constexpr wchar_t kPartialSuffix[] = L"_partial";
+    constexpr size_t kKeepPartial = 1;
     std::error_code ec;
-    std::vector<fs::path> dirs;
+    std::vector<fs::path> complete, partial;
     for (auto it = fs::directory_iterator(backupRoot, ec);
          !ec && it != fs::directory_iterator(); it.increment(ec)) {
-        if (it->is_directory(ec)) dirs.push_back(it->path());
+        if (!it->is_directory(ec)) continue;
+        const std::wstring name = it->path().filename().wstring();
+        const bool isPartial = name.size() >= 8 && name.compare(name.size() - 8, 8, kPartialSuffix) == 0;
+        if (isPartial) partial.push_back(it->path());
+        else complete.push_back(it->path());
     }
-    if (dirs.size() <= static_cast<size_t>(kKeepBackups)) return;
-    std::sort(dirs.begin(), dirs.end());
-    const size_t toRemove = dirs.size() - static_cast<size_t>(kKeepBackups);
-    for (size_t i = 0; i < toRemove; ++i) {
-        std::error_code rec;
-        fs::remove_all(dirs[i], rec);
-    }
+    auto pruneVec = [](std::vector<fs::path>& v, size_t keep) {
+        if (v.size() <= keep) return;
+        std::sort(v.begin(), v.end());
+        const size_t toRemove = v.size() - keep;
+        for (size_t i = 0; i < toRemove; ++i) {
+            std::error_code rec;
+            fs::remove_all(v[i], rec);
+        }
+    };
+    pruneVec(complete, static_cast<size_t>(kKeepBackups));
+    pruneVec(partial, kKeepPartial);
 }
 
 }  // namespace
@@ -80,19 +90,20 @@ void BackupSaveOnSessionStart() {
     }
 
     const fs::path backupRoot = src / L"coop_backup";
-    const fs::path dst = backupRoot / TimestampNow();
-    fs::create_directories(dst, ec);
+    const std::wstring stamp = TimestampNow();
+    const fs::path partialDst = backupRoot / (stamp + L"_partial");
+    const fs::path finalDst = backupRoot / stamp;
+    fs::create_directories(partialDst, ec);
     if (ec) {
         UE_LOGW("save_guard: cannot create backup dir '%ls' (%s) -- skipping",
-                dst.c_str(), ec.message().c_str());
+                partialDst.c_str(), ec.message().c_str());
         return;
     }
 
-    // Copy every top-level entry EXCEPT coop_backup itself (never recurse into
-    // our own backups). Covers <slot>.sav, data.sav, b_*.sav, and the _bin\ asset
-    // dir. Best-effort per entry: a single failed copy warns but does not abort
-    // the rest -- a partial backup still beats none.
+    // Copy every top-level entry EXCEPT coop_backup itself into _partial first; promote only when
+    // every entry succeeded so a failed/full-disk run never displaces complete backups (#446).
     size_t files = 0;
+    size_t errors = 0;
     uintmax_t bytes = 0;
     for (auto it = fs::directory_iterator(src, ec);
          !ec && it != fs::directory_iterator(); it.increment(ec)) {
@@ -100,21 +111,31 @@ void BackupSaveOnSessionStart() {
         if (p.filename() == L"coop_backup") continue;
         std::error_code cec;
         if (it->is_directory(cec)) {
-            fs::copy(p, dst / p.filename(),
+            fs::copy(p, partialDst / p.filename(),
                      fs::copy_options::recursive | fs::copy_options::overwrite_existing, cec);
         } else if (it->is_regular_file(cec)) {
             const uintmax_t sz = fs::file_size(p, cec);
-            fs::copy_file(p, dst / p.filename(), fs::copy_options::overwrite_existing, cec);
+            fs::copy_file(p, partialDst / p.filename(), fs::copy_options::overwrite_existing, cec);
             if (!cec) { ++files; bytes += sz; }
         }
         if (cec) {
-            UE_LOGW("save_guard: copy of '%ls' failed (%s) -- backup may be incomplete",
+            ++errors;
+            UE_LOGW("save_guard: copy of '%ls' failed (%s) -- backup marked _partial",
                     p.filename().c_str(), cec.message().c_str());
         }
     }
 
-    UE_LOGI("save_guard: pre-session save backup -> '%ls' (%zu file(s), %.1f MB)",
-            dst.c_str(), files, static_cast<double>(bytes) / (1024.0 * 1024.0));
+    fs::path landed = partialDst;
+    if (errors == 0 && !ec) {
+        std::error_code rec;
+        fs::rename(partialDst, finalDst, rec);
+        if (!rec) landed = finalDst;
+        else UE_LOGW("save_guard: rename '%ls' -> '%ls' failed (%s) -- left as _partial",
+                     partialDst.c_str(), finalDst.c_str(), rec.message().c_str());
+    }
+
+    UE_LOGI("save_guard: pre-session save backup -> '%ls' (%zu file(s), %.1f MB, %zu error(s))",
+            landed.c_str(), files, static_cast<double>(bytes) / (1024.0 * 1024.0), errors);
     PruneOld(backupRoot);
 }
 

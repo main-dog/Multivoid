@@ -11,6 +11,8 @@
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/paths.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -368,6 +370,30 @@ Found Get(const std::string& guid, std::vector<uint8_t>& outBlob) {
 void Quarantine(const std::string& guid) {
     DropHeldOfAnotherWorld();
     g_held.erase(guid);
+    const fs::path file = PlayerFilePath(guid);
+    if (!file.empty()) {
+        SYSTEMTIME st{};
+        ::GetLocalTime(&st);
+        wchar_t suffix[40];
+        swprintf(suffix, 40, L".unread-%04u%02u%02u_%02u%02u%02u",
+                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        bool moved = false;
+        for (const fs::path& src : {file, fs::path(file).concat(L".bak")}) {
+            std::error_code ec;
+            if (!fs::exists(src, ec)) continue;
+            const fs::path dst = fs::path(src).concat(suffix);
+            fs::rename(src, dst, ec);
+            if (!ec) moved = true;
+            else UE_LOGW("player_profile: could not set aside '%ls' (%s)", src.c_str(), ec.message().c_str());
+        }
+        if (moved) {
+            // Files were preserved under .unread-<stamp>; allow fresh starter kit + future saves (#447).
+            g_quarantined.erase(guid);
+            UE_LOGW("player_profile: unreadable profile for guid=%s set aside as *.unread-* -- player gets "
+                    "starter gear and saving resumes", guid.c_str());
+            return;
+        }
+    }
     if (g_quarantined.insert(guid).second)
         UE_LOGE("player_profile: the stored profile of guid=%s did NOT read -- nothing of this player "
                 "is held or written for the rest of this hosted world; the files are left as they "

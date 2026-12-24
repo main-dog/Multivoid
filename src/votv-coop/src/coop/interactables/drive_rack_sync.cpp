@@ -9,12 +9,13 @@
 #include "coop/element/bind_wait.h"
 #include "coop/element/registry.h"
 #include "coop/interactables/desk_snd_fx.h"   // ScopedWireApply (the shared desk wire guard)
+#include "coop/interactables/drive_payload_sync.h"  // ReapTakenRow (#210)
 #include "coop/interactables/signal_wire.h"
 #include "coop/net/blob_chunks.h"
 #include "coop/net/session.h"
-#include "coop/props/prop_lifecycle.h"        // DestroyLocalProp (deny-ghost teardown)
 #include "coop/props/prop_save_data.h"        // DeclareClassOwnedElsewhere (the rack's rows are this lane's)
 
+#include "ue_wrap/actors/prop.h"              // GetActorSaveKeyString (#192)
 #include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
@@ -50,6 +51,15 @@ std::map<uint32_t, std::vector<uint8_t>> g_rackShadow;  // rack eid -> last cano
 // MTA keeps an element's state on the element (reference/mtasa-blue/Client/mods/deathmatch/logic/CClientObject.cpp);
 // ours is the engine's actor, so the lane tags each shadow with the actor it was read from.
 std::map<uint32_t, ue_wrap::CachedObjRef> g_rackActor;  // rack eid -> the actor its shadow was taken from
+// HOST: remember non-empty racks by saveKey when they leave the world (e.g. client pockets a rack)
+// so when the same key returns empty, the host restores its drives (#192).
+std::map<uint32_t, std::wstring> g_rackKey;
+struct GoneRack {
+    std::vector<uint8_t> blob;
+    Clock::time_point at{};
+};
+std::map<std::wstring, GoneRack> g_goneRacks;
+constexpr size_t kMaxGoneRacks = 64;
 std::set<uint32_t> g_wrongClassSaid;  // eids a canonical named that are no rack here (said once a session)
 
 bool g_primed = false;
@@ -136,6 +146,26 @@ bool ParseRackCanonical(const std::vector<uint8_t>& blob, DC::RackRow out[DC::kR
     return true;
 }
 
+bool RackBlobHasAny(const std::vector<uint8_t>& blob) {
+    DC::RackRow rows[DC::kRackSlots];
+    if (!ParseRackCanonical(blob, rows)) return false;
+    for (int i = 0; i < DC::kRackSlots; ++i)
+        if (rows[i].has) return true;
+    return false;
+}
+
+void SaveGoneRack(const std::wstring& key, const std::vector<uint8_t>& blob) {
+    if (key.empty() || !RackBlobHasAny(blob)) return;
+    if (g_goneRacks.size() >= kMaxGoneRacks && !g_goneRacks.count(key)) {
+        auto oldest = g_goneRacks.begin();
+        for (auto it = g_goneRacks.begin(); it != g_goneRacks.end(); ++it)
+            if (it->second.at < oldest->second.at) oldest = it;
+        g_goneRacks.erase(oldest);
+    }
+    g_goneRacks[key] = GoneRack{blob, Clock::now()};
+    UE_LOGI("drive_rack: HOST saved departed rack key='%ls' contents for inventory return (#192)", key.c_str());
+}
+
 void RecordDeny(uint8_t slot, uint64_t rowHash) {
     if (!rowHash) return;  // no correlation possible -> never arm a blind reap
     const auto now = Clock::now();
@@ -191,17 +221,56 @@ void SweepRacks(bool announce) {
     std::vector<std::pair<uint32_t, void*>> racks;
     SnapshotRacks(racks);
     const bool host = IsHost();
+    if (host) {
+        std::set<uint32_t> liveIds;
+        for (const auto& [eid, rack] : racks) liveIds.insert(eid);
+        for (auto it = g_rackActor.begin(); it != g_rackActor.end();) {
+            const uint32_t eid = it->first;
+            if (!liveIds.count(eid) || !it->second.Alive()) {
+                auto kit = g_rackKey.find(eid);
+                auto sit = g_rackShadow.find(eid);
+                if (kit != g_rackKey.end() && sit != g_rackShadow.end())
+                    SaveGoneRack(kit->second, sit->second);
+                g_rackKey.erase(eid);
+                g_rackBase.erase(eid);
+                g_rackShadow.erase(eid);
+                it = g_rackActor.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
     for (const auto& [eid, rack] : racks) {
         DC::RackRow rows[DC::kRackSlots];
         int n = 0;
         if (!DC::ReadRack(rack, rows, n)) continue;
         std::vector<uint8_t> blob = RackCanonicalBlob(eid, rows);
-        const uint64_t h = coop::blob_chunks::Fnv64(blob);
+        uint64_t h = coop::blob_chunks::Fnv64(blob);
         auto it = g_rackBase.find(eid);
         const auto act = g_rackActor.find(eid);
         const bool sameActor = act != g_rackActor.end() && act->second.Is(rack);
         if (it != g_rackBase.end() && sameActor && it->second == h) continue;
         if (!announce || it == g_rackBase.end() || !sameActor) {  // first sight of this actor
+            if (host) {
+                const std::wstring key = ue_wrap::prop::GetActorSaveKeyString(rack);
+                if (!key.empty()) g_rackKey[eid] = key;
+                auto git = key.empty() ? g_goneRacks.end() : g_goneRacks.find(key);
+                if (git != g_goneRacks.end() && !RackBlobHasAny(blob)) {
+                    DC::RackRow saved[DC::kRackSlots];
+                    if (ParseRackCanonical(git->second.blob, saved)) {
+                        coop::desk_snd_fx::ScopedWireApply guard;
+                        for (int i = 0; i < DC::kRackSlots; ++i) DC::WriteRackRow(rack, i, saved[i]);
+                        DC::CallRackGen(rack);
+                        if (DC::ReadRack(rack, rows, n)) {
+                            blob = RackCanonicalBlob(eid, rows);
+                            h = coop::blob_chunks::Fnv64(blob);
+                        }
+                        UE_LOGI("drive_rack: HOST restored pocketed rack key='%ls' onto eid=%u (#192)",
+                                key.c_str(), eid);
+                    }
+                    g_goneRacks.erase(git);
+                }
+            }
             g_rackBase[eid] = h;
             g_rackShadow[eid] = std::move(blob);
             if (announce && host) {
@@ -339,9 +408,11 @@ void HostApplyRackOp(const coop::net::RackStateHead& h, const std::vector<uint8_
                     now - t.when < kDenyTtl) { rowHash = t.rowHash; break; }
             }
             RecordDeny(senderSlot, rowHash);
+            const bool reaped = rowHash && coop::drive_payload_sync::ReapTakenRow(senderSlot, rowHash) &&
+                                TryConsumeDenyReap(senderSlot, rowHash);
             UE_LOGW("drive_rack: rack eid=%u take idx=%u from slot %u RACED -- denied%s",
                     h.rackEid, h.idx, senderSlot,
-                    rowHash ? " + content-reap armed" : " (no row hash -- no reap)");
+                    reaped ? " + its drive reaped" : (rowHash ? " + content-reap armed" : " (no row hash -- no reap)"));
             return;
         }
         // Record the removed row's hash BEFORE clearing (the deny correlation).
@@ -365,36 +436,9 @@ void HostApplyRackOp(const coop::net::RackStateHead& h, const std::vector<uint8_
 void ReplayRack(const uint8_t* bytes, size_t n, int senderSlot);
 
 void ClientApplyRackBlob(const coop::net::RackStateHead& h, const std::vector<uint8_t>& blob, uint8_t senderSlot) {
-    if (h.op == 2) {  // deny: destroy OUR ghost from that exact take (content-matched)
-        // Never sweep all untracked drives -- a legitimate fresh birth would die too. The denied
-        // take's ghost carries the row that sat at (rackEid, idx) in OUR shadow, so match by
-        // content hash.
-        uint64_t wantHash = 0;
-        {
-            const auto now = Clock::now();
-            for (const auto& t : g_takenRing) {
-                if (t.rackEid == h.rackEid && t.idx == h.idx &&
-                    now - t.when < kDenyTtl) { wantHash = t.rowHash; break; }
-            }
-        }
-        int destroyed = 0;
-        if (wantHash) {
-            for (void* obj : R::FindObjectsByClass(L"prop_drive_C")) {
-                if (!obj || !R::IsLive(obj)) continue;
-                if (coop::element::Registry::Get().EidForActor(obj) !=
-                    coop::element::kInvalidId) continue;
-                SD::Row grow;
-                if (!DC::ReadDriveRow(obj, grow)) continue;
-                if (coop::blob_chunks::Fnv64(coop::signal_wire::Serialize(grow)) != wantHash)
-                    continue;
-                coop::prop_lifecycle::DestroyLocalProp(obj, /*deferred*/true);
-                ++destroyed;
-                break;
-            }
-        }
-        UE_LOGW("drive_rack: rack op=%u idx=%u DENIED by host -- %d content-matched ghost(s) "
-                "destroyed%s", h._pad0, h.idx, destroyed,
-                wantHash ? "" : " (no shadow row -- nothing destroyed; host reaps by payload)");
+    if (h.op == 2) {  // deny: host authoritatively reaps the loser's ghost by its row (#210)
+        UE_LOGW("drive_rack: rack op=%u idx=%u DENIED by host -- its drive is the host's to reap by its row",
+                h._pad0, h.idx);
         return;
     }
     if (h.op != 3) return;  // clients only ever apply canonical (+deny)
@@ -560,6 +604,8 @@ void OnDisconnect() {
     g_rackBase.clear();
     g_rackShadow.clear();
     g_rackActor.clear();
+    g_rackKey.clear();
+    g_goneRacks.clear();
     g_rackAsm.Clear();
     for (auto& d : g_denies) d = DenyRec{};
     for (auto& t : g_takenRing) t = TakenRow{};
