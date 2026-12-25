@@ -34,8 +34,9 @@ struct HiddenRec {
     const char* fallbackWhy; bool hold;
 };
 
-// The most primitives a PhysicsOnly hide takes; an actor with more falls back to Off.
-constexpr int kMaxHiddenComps = 16;
+// Initial primitive-walk capacity; grows dynamically up to kMaxHiddenCompsCap.
+constexpr int kInitialHiddenComps = 32;
+constexpr int kMaxHiddenCompsCap  = 256;
 
 // eid -> hidden record. This IS the authoritative hidden set: a mirror is hidden ONLY via
 // OnMirrorSpawned, which records here, so walking this map at quiescence reveals everything we
@@ -73,12 +74,18 @@ void RevealRec(const HiddenRec& r) {
 // physics bit (2, 3) becomes 2, a query-only one (1) becomes 0, one with none stays. `why` names the refusal
 // (null on success); a write that fails is undone.
 bool HidePhysicsOnly(void* actor, std::vector<CompRec>& changed, int& primitives, const char*& why) {
-    void* comps[kMaxHiddenComps];
-    const int n = ue_wrap::engine::OwnPrimitiveComponents(actor, comps, kMaxHiddenComps);
+    std::vector<void*> comps(kInitialHiddenComps, nullptr);
+    int n = -1;
+    while (static_cast<int>(comps.size()) <= kMaxHiddenCompsCap) {
+        n = ue_wrap::engine::OwnPrimitiveComponents(actor, comps.data(), static_cast<int>(comps.size()));
+        if (n >= 0) break;
+        if (static_cast<int>(comps.size()) >= kMaxHiddenCompsCap) break;
+        comps.resize(comps.size() * 2, nullptr);
+    }
     primitives = n > 0 ? n : 0;
     if (n < 0) { why = "more primitives than the cap, or the walk's bound"; return false; }
     if (n == 0) { why = "the root is not a primitive"; return false; }
-    int prev[kMaxHiddenComps];
+    std::vector<int> prev(static_cast<size_t>(n), -1);
     for (int i = 0; i < n; ++i) {
         prev[i] = ue_wrap::engine::GetComponentCollisionEnabled(comps[i]);
         if (prev[i] < 0) { why = "a primitive's collision did not read"; return false; }

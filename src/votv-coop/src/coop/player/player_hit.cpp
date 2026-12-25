@@ -11,6 +11,7 @@
 #include "coop/net/session.h"
 #include "coop/player/players_registry.h"
 
+#include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/class_reask.h"
 #include "ue_wrap/core/game_thread.h"
 #include "ue_wrap/core/log.h"
@@ -109,27 +110,32 @@ void PlayCue(void* body, uint8_t cue) {
     // The asset is found once and held. A miss walks the whole object table, and an asset finishing its load moves no
     // object-index number (the reasoning of object_index.h:55-58, which states it of a class), so no class-set move announces
     // it: a miss is asked again on each call for the load window after a move, and besides at most once per kAssetReaskMs.
-    constexpr uint64_t                 kAssetReaskMs = 1000;
-    static void*                       sSound = nullptr;
+    constexpr uint64_t                 kAssetReaskMs = 5000;
+    static ue_wrap::CachedObjRef       sSound;
     static ue_wrap::class_reask::Latch sAsk;
     static uint64_t                    sNextAskMs = 0;
-    if (sSound && !R::IsLive(sSound)) {
-        sSound = nullptr;
-        sAsk.Reset();
-    }
-    if (!sSound) {
+    void* sound = sSound.Get();
+    if (!sound) {
+        if (sSound.Raw()) {
+            sSound.Reset();
+            sAsk.Reset();
+        }
         const uint64_t now = coop::net::NowMs();
         if (sAsk.Due() || now >= sNextAskMs) {
             sNextAskMs = now + kAssetReaskMs;
-            sSound = R::FindObject(L"break_flesh_3", L"SoundWave");
-            if (!sSound) sSound = R::FindObject(L"break_flesh_3", L"SoundCue");
+            sound = R::FindObject(L"break_flesh_3", L"SoundWave");
+            if (!sound) sound = R::FindObject(L"break_flesh_3", L"SoundCue");
+            if (sound) {
+                sSound.Set(sound);
+                sNextAskMs = 0;
+            }
         }
     }
-    if (!sSound) {
+    if (!sound) {
         if (++g_cuesLost == 1) UE_LOGW("player_hit: the walker's hit sound break_flesh_3 is not loaded here -- not played");
         return;
     }
-    EN::PlaySound2D(body, sSound, 1.f, 1.f, 0.f, true);
+    EN::PlaySound2D(body, sound, 1.f, 1.f, 0.f, true);
 }
 
 struct ApplyScope {

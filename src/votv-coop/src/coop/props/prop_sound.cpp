@@ -2,6 +2,7 @@
 
 #include "coop/props/prop_sound.h"
 
+#include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/call.h"
 #include "ue_wrap/engine/engine.h"
 #include "ue_wrap/core/log.h"
@@ -9,28 +10,65 @@
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/sdk_profile.h"
 
+#include <chrono>
+#include <cstdint>
+
 namespace coop::prop_sound {
 namespace {
 
 namespace R = ue_wrap::reflection;
 namespace P = ue_wrap::profile;
 
+constexpr uint64_t kMissingAssetRetryMs = 5000;
+
+uint64_t NowMs() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+struct CachedAsset {
+    ue_wrap::CachedObjRef ref;
+    uint64_t nextRetryMs = 0;
+
+    void* GetOrFind(const wchar_t* name, const wchar_t* cls1, const wchar_t* cls2 = nullptr) {
+        if (void* p = ref.Get()) return p;
+        const uint64_t now = NowMs();
+        if (now < nextRetryMs) return nullptr;
+        nextRetryMs = now + kMissingAssetRetryMs;
+        void* found = R::FindObject(name, cls1);
+        if (!found && cls2) found = R::FindObject(name, cls2);
+        if (found) {
+            ref.Set(found);
+            nextRetryMs = 0;
+        }
+        return found;
+    }
+};
+
 // The game's standard world-sound envelope -- the SAME asset the native
 // pickup call passes (mainPlayer uber @100337 `obj<att_default>`), so using
 // it IS native parity, not borrowing. Passing null would play the cue
-// UNattenuated (audible map-wide). Resolved once; the asset is referenced by
-// the always-loaded mainPlayer class so it stays live through gameplay.
-// Fallback: a runtime-built default sphere (rooted by the wrapper) if the
-// cooked asset is not found under this name.
+// UNattenuated (audible map-wide). Cached by slot ref (RAW-073); a miss is
+// retried at most once every 5 s. Fallback: a runtime-built default sphere
+// (rooted by the wrapper) if the cooked asset is not found under this name.
 void* ResolveAttenuation() {
-    static void* sAtt = nullptr;
-    if (!sAtt) sAtt = R::FindObject(L"att_default", L"SoundAttenuation");
-    if (!sAtt) {
+    static CachedAsset sAtt;
+    if (void* p = sAtt.ref.Get()) return p;
+    const uint64_t now = NowMs();
+    if (now < sAtt.nextRetryMs) return nullptr;
+    sAtt.nextRetryMs = now + kMissingAssetRetryMs;
+    void* found = R::FindObject(L"att_default", L"SoundAttenuation");
+    if (!found) {
         ue_wrap::engine::SoundAttenuationConfig cfg{};  // default sphere 20m/200m
-        sAtt = ue_wrap::engine::SpawnSoundAttenuation(cfg);
-        if (sAtt) UE_LOGW("prop_sound: cooked att_default not found -- using a runtime default-sphere attenuation");
+        found = ue_wrap::engine::SpawnSoundAttenuation(cfg);
+        if (found) UE_LOGW("prop_sound: cooked att_default not found -- using a runtime default-sphere attenuation");
     }
-    return sAtt;
+    if (found) {
+        sAtt.ref.Set(found);
+        sAtt.nextRetryMs = 0;
+    }
+    return found;
 }
 
 // Which of the material's cues to pull.
@@ -53,19 +91,28 @@ void* CueOf(void* audioPhysMat, PhysCue which) {
 // grabber. Null physmat / unresolved lib -> null.
 void* CueFromPhysMat(void* physmat, void* worldCtx, PhysCue which) {
     if (!physmat || !R::IsLive(physmat)) return nullptr;
-    static void* sLibCdo = nullptr;
-    static void* sAsAudioFn = nullptr;
-    if (!sLibCdo || !sAsAudioFn) {
+    static ue_wrap::CachedObjRef sLibCdo;
+    static ue_wrap::CachedObjRef sAsAudioFn;
+    static uint64_t              sNextRetryMs = 0;
+    void* cdo = sLibCdo.Get();
+    void* fn  = sAsAudioFn.Get();
+    if (!cdo || !fn) {
+        const uint64_t now = NowMs();
+        if (now < sNextRetryMs) return nullptr;
+        sNextRetryMs = now + kMissingAssetRetryMs;
         if (void* cls = R::FindClass(L"lib_C")) {
-            sLibCdo = R::FindClassDefaultObject(L"lib_C");
-            sAsAudioFn = R::FindFunction(cls, L"getPhysicalAsAudio");
+            cdo = R::FindClassDefaultObject(L"lib_C");
+            fn  = R::FindFunction(cls, L"getPhysicalAsAudio");
+            if (cdo) sLibCdo.Set(cdo);
+            if (fn)  sAsAudioFn.Set(fn);
+            if (cdo && fn) sNextRetryMs = 0;
         }
     }
-    if (!sLibCdo || !sAsAudioFn) return nullptr;
-    ue_wrap::ParamFrame f(sAsAudioFn);
+    if (!cdo || !fn) return nullptr;
+    ue_wrap::ParamFrame f(fn);
     f.Set<void*>(L"physicalMaterial", physmat);
     f.Set<void*>(L"__WorldContext", worldCtx);
-    if (!ue_wrap::Call(sLibCdo, f) || !f.Get<bool>(L"isAudioPhysical")) return nullptr;
+    if (!ue_wrap::Call(cdo, f) || !f.Get<bool>(L"isAudioPhysical")) return nullptr;
     return CueOf(f.Get<void*>(L"audioPhysMat"), which);
 }
 
@@ -133,19 +180,16 @@ void PlayUseClick(void* propActor) {
     // the native figure is in-ear 2D, and a world source rolls off through
     // att_default, so 0.5 lands a bystander at grab-watching range near the
     // grabber's perceived loudness.
-    static void* sUse = nullptr;
-    if (!sUse) {
-        sUse = R::FindObject(L"use", P::name::SoundWaveClass);
-        if (!sUse) sUse = R::FindObject(L"use", L"SoundCue");
-    }
-    if (!sUse) {
+    static CachedAsset sUse;
+    void* useCue = sUse.GetOrFind(L"use", P::name::SoundWaveClass, L"SoundCue");
+    if (!useCue) {
         UE_LOGW("prop_sound: 'use' sound asset not resolved yet -- no use click");
         return;
     }
     void* att = ResolveAttenuation();
     ue_wrap::FVector loc{};
     if (!ue_wrap::engine::TryGetActorLocation(propActor, loc)) return;   // no place to play it at
-    ue_wrap::engine::PlaySoundAtLocation(propActor, sUse, loc, att, 0.5f, 1.0f);
+    ue_wrap::engine::PlaySoundAtLocation(propActor, useCue, loc, att, 0.5f, 1.0f);
     UE_LOGI("prop_sound: use click at (%.0f, %.0f, %.0f)", loc.X, loc.Y, loc.Z);
 }
 
@@ -154,12 +198,9 @@ void PlayThrowWhoosh(void* propActor) {
     // SoundWave /Game/audio/effects/swing -- THE native throw whoosh, played
     // by BOTH throw variants (@16057 / @16826). Resolve once, retry while the
     // asset hasn't streamed in; SoundCue fallback just in case.
-    static void* sSwing = nullptr;
-    if (!sSwing) {
-        sSwing = R::FindObject(L"swing", P::name::SoundWaveClass);
-        if (!sSwing) sSwing = R::FindObject(L"swing", L"SoundCue");
-    }
-    if (!sSwing) {
+    static CachedAsset sSwing;
+    void* swingCue = sSwing.GetOrFind(L"swing", P::name::SoundWaveClass, L"SoundCue");
+    if (!swingCue) {
         UE_LOGW("prop_sound: 'swing' sound asset not resolved yet -- no whoosh");
         return;
     }
@@ -169,7 +210,7 @@ void PlayThrowWhoosh(void* propActor) {
     // Native: PlaySound2D(swing, 0.8, 1.05) on the thrower only. Spatializing
     // at the released prop is the receiver-side synthesis (deliberate
     // improvement -- natively NOBODY else hears a throw).
-    ue_wrap::engine::PlaySoundAtLocation(propActor, sSwing, loc, att, 0.8f, 1.05f);
+    ue_wrap::engine::PlaySoundAtLocation(propActor, swingCue, loc, att, 0.8f, 1.05f);
     UE_LOGI("prop_sound: swing whoosh at (%.0f, %.0f, %.0f)", loc.X, loc.Y, loc.Z);
 }
 
@@ -204,47 +245,43 @@ void PlayDenyClick(void* playerActor) {
     // asset). Device occupancy plays it on the peer whose E-press hit a busy device.
     // Spatialized AT the denied player, so it is full volume in their own ears
     // (distance ~0), matching the native 2D loudness.
-    static void* sDeny = nullptr;
-    if (!sDeny) {
-        sDeny = R::FindObject(L"button_keypad_deny", P::name::SoundWaveClass);
-        if (!sDeny) sDeny = R::FindObject(L"button_keypad_deny", L"SoundCue");
-    }
-    if (!sDeny) {
+    static CachedAsset sDeny;
+    void* denyCue = sDeny.GetOrFind(L"button_keypad_deny", P::name::SoundWaveClass, L"SoundCue");
+    if (!denyCue) {
         UE_LOGW("prop_sound: 'button_keypad_deny' not resolved yet -- no deny click");
         return;
     }
     void* att = ResolveAttenuation();
     ue_wrap::FVector loc{};
     if (!ue_wrap::engine::TryGetActorLocation(playerActor, loc)) return;   // no place to play it at
-    ue_wrap::engine::PlaySoundAtLocation(playerActor, sDeny, loc, att, 0.5f, 1.0f);
+    ue_wrap::engine::PlaySoundAtLocation(playerActor, denyCue, loc, att, 0.5f, 1.0f);
     UE_LOGI("prop_sound: deny click at (%.0f, %.0f, %.0f)", loc.X, loc.Y, loc.Z);
 }
 
 void PlaySpillSplashAt(void* worldCtx, const ue_wrap::FVector& loc) {
     if (!worldCtx || !R::IsLive(worldCtx)) return;
     // SoundCue water_splash_Cue and att_small: what grimeProjectile_C's tick plays where it lands. Latched resolves.
-    static void* sCue = nullptr;
-    static void* sAtt = nullptr;
-    if (!sCue) sCue = R::FindObject(L"water_splash_Cue", L"SoundCue");
-    if (!sAtt) sAtt = R::FindObject(L"att_small", L"SoundAttenuation");
-    if (!sCue) {
+    static CachedAsset sCue;
+    static CachedAsset sAtt;
+    void* cue = sCue.GetOrFind(L"water_splash_Cue", L"SoundCue");
+    void* att = sAtt.GetOrFind(L"att_small", L"SoundAttenuation");
+    if (!cue) {
         UE_LOGW("prop_sound: 'water_splash_Cue' not resolved yet -- no spill splash");
         return;
     }
-    ue_wrap::engine::PlaySoundAtLocation(worldCtx, sCue, loc, sAtt ? sAtt : ResolveAttenuation(), 0.5f, 1.25f);
+    ue_wrap::engine::PlaySoundAtLocation(worldCtx, cue, loc, att ? att : ResolveAttenuation(), 0.5f, 1.25f);
 }
 
 void PlayBottlePourAt(void* worldCtx, const ue_wrap::FVector& loc) {
     if (!worldCtx || !R::IsLive(worldCtx)) return;
     // fuel1 at att_default: what prop_snack_beer_C's tick plays beside each pour. Latched resolve.
-    static void* sCue = nullptr;
-    if (!sCue) sCue = R::FindObject(L"fuel1", L"SoundCue");
-    if (!sCue) sCue = R::FindObject(L"fuel1", P::name::SoundWaveClass);
-    if (!sCue) {
+    static CachedAsset sCue;
+    void* cue = sCue.GetOrFind(L"fuel1", L"SoundCue", P::name::SoundWaveClass);
+    if (!cue) {
         UE_LOGW("prop_sound: 'fuel1' not resolved yet -- no bottle pour");
         return;
     }
-    ue_wrap::engine::PlaySoundAtLocation(worldCtx, sCue, loc, ResolveAttenuation(), 0.5f, 1.0f);
+    ue_wrap::engine::PlaySoundAtLocation(worldCtx, cue, loc, ResolveAttenuation(), 0.5f, 1.0f);
 }
 
 void PlayInventoryBlipAt(void* worldCtx, const ue_wrap::FVector& loc) {
@@ -252,17 +289,14 @@ void PlayInventoryBlipAt(void* worldCtx, const ue_wrap::FVector& loc) {
     // SoundCue /Game/audio/effects/inventory_Cue -- THE native collect blip
     // (putObjectInventory2 plays it through PlaySound2D, vol 1.0 / pitch 1.1).
     // Resident on every peer via mainPlayer's import table; latched resolve.
-    static void* sCue = nullptr;
-    if (!sCue) {
-        sCue = R::FindObject(L"inventory_Cue", L"SoundCue");
-        if (!sCue) sCue = R::FindObject(L"inventory_Cue", P::name::SoundWaveClass);
-    }
-    if (!sCue) {
+    static CachedAsset sCue;
+    void* cue = sCue.GetOrFind(L"inventory_Cue", L"SoundCue", P::name::SoundWaveClass);
+    if (!cue) {
         UE_LOGW("prop_sound: 'inventory_Cue' not resolved yet -- no pickup blip");
         return;
     }
     void* att = ResolveAttenuation();
-    ue_wrap::engine::PlaySoundAtLocation(worldCtx, sCue, loc, att, 1.0f, 1.1f);
+    ue_wrap::engine::PlaySoundAtLocation(worldCtx, cue, loc, att, 1.0f, 1.1f);
     UE_LOGI("prop_sound: inventory blip at (%.0f, %.0f, %.0f)", loc.X, loc.Y, loc.Z);
 }
 

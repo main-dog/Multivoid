@@ -1,6 +1,7 @@
 // ue_wrap/core/object_index.cpp -- per-class lists of live slots over the object array, fed by
 // the engine's create and delete notifications.
 #include "ue_wrap/core/object_index.h"
+#include "ue_wrap/core/object_index_aba.h"
 
 #include "ue_wrap/core/game_thread.h"
 #include "ue_wrap/core/hot_path_guard.h"
@@ -253,7 +254,13 @@ void ApplyCreated(const Event& ev) {
 void ApplyDeleted(const Event& ev) {
     if (ev.index < 0 || ev.index >= static_cast<int32_t>(g_slots.size())) { ++g_stale; return; }
     Slot& s = g_slots[static_cast<size_t>(ev.index)];
-    if (s.obj != ev.obj) { ++g_stale; return; }   // never linked, or already replaced by the seed
+    void* const curObj = R::ObjectAt(ev.index);
+    const bool unreachable = (R::SlotFlags(ev.index) & R::slot_flags::Unreachable) != 0;
+    void* const curCls = (curObj == ev.obj && !unreachable) ? R::ClassOf(curObj) : nullptr;
+    if (IsStaleDeleteEvent(s.obj, s.cls, ev.obj, ev.cls, curObj, unreachable, curCls)) {
+        ++g_stale;
+        return;
+    }
     void* cls = s.cls;
     ++g_deaths;
     for (size_t i = 0; i < g_listenerCount; ++i)

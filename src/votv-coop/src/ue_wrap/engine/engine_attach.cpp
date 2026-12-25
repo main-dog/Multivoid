@@ -44,7 +44,7 @@ void* g_attachActorFn = nullptr; // Actor::K2_AttachToActor
 void* g_detachFn     = nullptr;  // Actor::K2_DetachFromActor
 void* g_getParentFn  = nullptr;  // Actor::GetAttachParentActor
 
-constexpr int     kMaxWalk     = 64;    // components a walk visits: a Kerfus carries about twenty
+constexpr int     kMaxWalk     = 256;   // components a walk visits (actors can carry >16 primitives)
 constexpr int32_t kMaxChildren = 256;   // an AttachChildren count past this is not a count
 
 void* ActorFn(void** cache, const wchar_t* name) {

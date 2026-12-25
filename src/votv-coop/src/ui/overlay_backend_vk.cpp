@@ -12,6 +12,7 @@
 #include "overlay_backend_vk.h"
 
 #include "ui/overlay_backend.h"
+#include "ui/overlay_texture_table.h"
 #include "overlay_seams.h"
 
 #include "coop/config/config.h"
@@ -472,11 +473,7 @@ bool BuildBackend() {
 
 // ---- skin-preview textures ---------------------------------------------------------------------------
 
-struct UserTexture {
-    ImTextureData* tex;
-    bool           retiring;
-};
-UserTexture g_textures[kMaxTextures];
+OverlayTextureTable<ImTextureData, kMaxTextures> g_textures;
 
 bool UploadGuarded(ImTextureData* tex) {
     __try {
@@ -549,24 +546,29 @@ bool InitRenderer(const FrameTarget&) {
 
 void NewFrame() {
     // Reap the previews the panels released: a texture ImGui has finished destroying is unregistered and freed.
-    for (UserTexture& u : g_textures) {
-        if (!u.tex || !u.retiring || u.tex->Status != ImTextureStatus_Destroyed) continue;
-        ImGui::UnregisterUserTexture(u.tex);
-        IM_DELETE(u.tex);
-        u = {};
-    }
+    g_textures.Reap(
+        [](ImTextureData* tex) { return tex->Status == ImTextureStatus_Destroyed; },
+        [](ImTextureData* tex) {
+            ImGui::UnregisterUserTexture(tex);
+            IM_DELETE(tex);
+        });
     ImGui_ImplVulkan_NewFrame();
 }
 
-// The ImGui backend rebuilds the atlas texture itself (RendererHasTextures): nothing to drop here.
-void InvalidateDeviceObjects() {}
+// Reap any retiring textures whose destruction already completed; live previews stay valid across atlas rebuilds.
+void InvalidateDeviceObjects() {
+    if (!ImGui::GetCurrentContext()) return;
+    g_textures.Reap(
+        [](ImTextureData* tex) { return tex->Status == ImTextureStatus_Destroyed; },
+        [](ImTextureData* tex) {
+            ImGui::UnregisterUserTexture(tex);
+            IM_DELETE(tex);
+        });
+}
 
 void* CreateTextureFromImageFile(const wchar_t* path, int* outW, int* outH) {
     if (!path || g_down.load(std::memory_order_relaxed) || !ImGui::GetCurrentContext()) return nullptr;
-    UserTexture* slot = nullptr;
-    for (UserTexture& u : g_textures)
-        if (!u.tex) { slot = &u; break; }
-    if (!slot) {
+    if (g_textures.OccupiedCount() >= kMaxTextures) {
         static bool s_said = false;  // the render thread only
         if (!s_said) {
             s_said = true;
@@ -595,28 +597,36 @@ void* CreateTextureFromImageFile(const wchar_t* path, int* outW, int* outH) {
         IM_DELETE(tex);
         return nullptr;
     }
-    *slot = {tex, false};
+    const uint64_t handle = g_textures.Insert(tex);
+    if (handle == OverlayTextureTable<ImTextureData, kMaxTextures>::kInvalidHandle) {
+        ImGui::UnregisterUserTexture(tex);
+        IM_DELETE(tex);
+        return nullptr;
+    }
     if (outW) *outW = static_cast<int>(w);
     if (outH) *outH = static_cast<int>(h);
-    // The handle is the ImTextureData itself: its device id changes when a re-init rebuilds the backend, so
-    // callers draw through TextureRef and never keep the id.
-    return tex;
+    // The handle is generation-stamped (RAW-279), so a stale handle after destroy/reuse or shutdown is rejected.
+    return reinterpret_cast<void*>(static_cast<std::uintptr_t>(handle));
 }
 
 ImTextureRef TextureRef(void* handle) {
-    for (const UserTexture& u : g_textures)
-        if (u.tex && !u.retiring && u.tex == handle) return u.tex->GetTexRef();
+    const uint64_t h = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(handle));
+    if (ImTextureData* tex = g_textures.LookupLive(h)) return tex->GetTexRef();
     return ImTextureRef();
 }
 
 void DestroyTexture(void* handle) {
-    if (!handle) return;
-    for (UserTexture& u : g_textures) {
-        if (!u.tex || u.retiring || u.tex != handle) continue;
-        u.tex->WantDestroyNextFrame = true;  // ImGui destroys it once no frame in flight uses it
-        u.retiring = true;
-        return;
-    }
+    const uint64_t h = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(handle));
+    if (ImTextureData* tex = g_textures.MarkRetiring(h))
+        tex->WantDestroyNextFrame = true;  // ImGui destroys it once no frame in flight uses it
+}
+
+void DrainAllTextures() {
+    const bool hasCtx = ImGui::GetCurrentContext() != nullptr;
+    g_textures.DrainAll([hasCtx](ImTextureData* tex) {
+        if (hasCtx) ImGui::UnregisterUserTexture(tex);
+        IM_DELETE(tex);
+    });
 }
 
 }  // namespace
@@ -645,6 +655,7 @@ bool InitBackend() { return BuildBackend(); }
 void ShutdownBackend() {
     // Best effort and guarded: it also unwinds a half-built backend, whose state may be partial.
     __try {
+        DrainAllTextures();
         if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendRendererUserData) ImGui_ImplVulkan_Shutdown();
         if (g_ctx.renderPass) {
             g_ctx.fns.vkDestroyRenderPass(As<VkDevice>(g_ctx.st.vkDevice), g_ctx.renderPass, nullptr);

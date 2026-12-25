@@ -15,6 +15,7 @@
 #include "ue_wrap/engine/engine.h"
 
 #include "ue_wrap/core/call.h"
+#include "ue_wrap/core/game_thread.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/world/world_singleton.h"
@@ -195,7 +196,11 @@ PawnInertResult MakePawnInert(void* deferredPawn) {
 }
 
 bool DestroyActor(void* actor) {
-    if (!actor || !ResolvePawnFns()) return false;
+    if (!ue_wrap::game_thread::IsGameThread()) {
+        UE_LOGW("engine: DestroyActor called off game thread for %p -- refused", actor);
+        return false;
+    }
+    if (!actor || !R::IsLive(actor) || !ResolvePawnFns()) return false;
     ParamFrame f(g_destroyActorFn);  // K2_DestroyActor: no params
     return Call(actor, f);
 }

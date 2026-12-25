@@ -5,12 +5,14 @@
 
 #include "ue_wrap/engine/engine.h"
 
+#include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/call.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/sdk_profile.h"
 #include "ue_wrap/engine/umg_build.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -40,7 +42,17 @@ void* g_npKtlCdo = nullptr, *g_npConvFn = nullptr;
 // Own-widget construction: NewObject through the gameplay statics' SpawnObject.
 void* g_npGsCdo = nullptr, *g_npSpawnObjFn = nullptr;
 void* g_npUserWidgetClass = nullptr, *g_npWidgetTreeClass = nullptr, *g_npTbClass = nullptr;
-void* g_npTbSetTextFn = nullptr, *g_npFont = nullptr;
+void* g_npTbSetTextFn = nullptr;
+ue_wrap::CachedObjRef g_npFont;
+uint64_t g_npFontNextRetryMs = 0;
+
+constexpr uint64_t kMissingFontRetryMs = 5000;
+
+uint64_t NowMs() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
 // The vertical box class and its add-child function.
 void* g_npVBoxClass = nullptr, *g_npAddChildVBoxFn = nullptr;
 
@@ -75,7 +87,16 @@ bool ResolveNameplateFns() {
     if (!g_npVBoxClass) g_npVBoxClass = R::FindClass(P::name::VerticalBoxClass);
     if (g_npVBoxClass && !g_npAddChildVBoxFn)
         g_npAddChildVBoxFn = R::FindFunction(g_npVBoxClass, P::name::AddChildToVerticalBoxFn);
-    if (!g_npFont) g_npFont = R::FindObject(P::name::FontName, P::name::FontClassName);
+    if (!g_npFont.Get()) {
+        const uint64_t now = NowMs();
+        if (now >= g_npFontNextRetryMs) {
+            g_npFontNextRetryMs = now + kMissingFontRetryMs;
+            if (void* f = R::FindObject(P::name::FontName, P::name::FontClassName)) {
+                g_npFont.Set(f);
+                g_npFontNextRetryMs = 0;
+            }
+        }
+    }
     if (!g_npKtlCdo) g_npKtlCdo = R::FindClassDefaultObject(P::name::KismetTextLibraryClass);
     if (g_npKtlCdo && !g_npConvFn) {
         if (void* c = R::ClassOf(g_npKtlCdo)) g_npConvFn = R::FindFunction(c, P::name::ConvStringToTextFn);
@@ -113,7 +134,7 @@ void SetTextOnBlock(void* txt, const wchar_t* text) {
 void ConfigureTextBlock(void* txt, const wchar_t* text, const FLinearColor& color,
                         int32_t fontSize, uint8_t justification) {
     auto tU8 = reinterpret_cast<uint8_t*>(txt);
-    if (g_npFont) *reinterpret_cast<void**>(tU8 + P::off::UTextBlock_Font) = g_npFont;
+    if (void* f = g_npFont.Get()) *reinterpret_cast<void**>(tU8 + P::off::UTextBlock_Font) = f;
     *reinterpret_cast<int32_t*>(tU8 + P::off::UTextBlock_Font + P::off::FSlateFontInfo_Size) = fontSize;
     *reinterpret_cast<FLinearColor*>(tU8 + P::off::UTextBlock_ColorAndOpacity) = color;
     *reinterpret_cast<uint8_t*>(tU8 + P::off::UTextBlock_ColorAndOpacity + P::off::FSlateColor_ColorUseRule) = 0;
@@ -175,13 +196,23 @@ bool ResolveScreenWidgetFns() {
 void* g_biButtonClass = nullptr, *g_biContentWidgetClass = nullptr;
 void* g_biSetContentFn = nullptr, *g_biIsHoveredFn = nullptr;
 void* g_biClearChildrenFn = nullptr;  // UPanelWidget::ClearChildren (insert-at-top reorder)
-void* g_votvMenuFont = nullptr;       // font_ui (Share Tech Mono) -- VOTV's native menu label font
+ue_wrap::CachedObjRef g_votvMenuFont;  // font_ui (Share Tech Mono) -- VOTV's native menu label font
+uint64_t g_votvMenuFontNextRetryMs = 0;
 
 bool ResolveButtonInjectFns() {
     if (!ResolveNameplateFns()) return false;  // SpawnObject + UMG text classes + text fns + AddChildToVerticalBox
     // The game's menu-label font, resolved so the injected label matches; loaded whenever the menu
     // is up.
-    if (!g_votvMenuFont) g_votvMenuFont = R::FindObject(P::name::MenuFontName, P::name::FontClassName);
+    if (!g_votvMenuFont.Get()) {
+        const uint64_t now = NowMs();
+        if (now >= g_votvMenuFontNextRetryMs) {
+            g_votvMenuFontNextRetryMs = now + kMissingFontRetryMs;
+            if (void* f = R::FindObject(P::name::MenuFontName, P::name::FontClassName)) {
+                g_votvMenuFont.Set(f);
+                g_votvMenuFontNextRetryMs = 0;
+            }
+        }
+    }
     if (!g_biButtonClass) g_biButtonClass = R::FindClass(P::name::ButtonClass);
     if (!g_biContentWidgetClass) g_biContentWidgetClass = R::FindClass(P::name::ContentWidgetClass);
     if (g_biContentWidgetClass && !g_biSetContentFn)
@@ -285,14 +316,20 @@ bool SetTextBlockColor(void* textBlock, const FLinearColor& color) {
 
 bool SetTextBlockColorDispatch(void* textBlock, const FLinearColor& color) {
     if (!textBlock || !ResolveNameplateFns() || !g_npTbClass) return false;
-    static void* s_setColorFn = nullptr;  // UTextBlock::SetColorAndOpacity (never moves)
-    if (!s_setColorFn) s_setColorFn = R::FindFunction(g_npTbClass, P::name::TextBlockSetColorFn);
-    if (!s_setColorFn) return false;
+    static ue_wrap::CachedObjRef s_setColorFn;  // UTextBlock::SetColorAndOpacity
+    void* setColorFn = s_setColorFn.Get();
+    if (!setColorFn) {
+        if (void* fn = R::FindFunction(g_npTbClass, P::name::TextBlockSetColorFn)) {
+            s_setColorFn.Set(fn);
+            setColorFn = fn;
+        }
+    }
+    if (!setColorFn) return false;
     // The slate colour: the specified colour at 0, the use rule at 0x10 (0 is specified), the
     // trailing bytes zeroed.
     uint8_t sc[0x28] = {};
     std::memcpy(sc, &color, sizeof(FLinearColor));
-    ParamFrame f(s_setColorFn);
+    ParamFrame f(setColorFn);
     f.SetRaw(L"InColorAndOpacity", sc, sizeof(sc));
     return Call(textBlock, f);
 }
@@ -382,7 +419,8 @@ bool InjectCanvasButton(void* refButton, const wchar_t* label, void** outButton)
         auto* font = d + P::off::UTextBlock_Font;
         // The native menu font, with the engine's default as a fallback so the label is always
         // readable.
-        void* chosenFont = g_votvMenuFont ? g_votvMenuFont : g_npFont;
+        void* menuFont = g_votvMenuFont.Get();
+        void* chosenFont = menuFont ? menuFont : g_npFont.Get();
         if (chosenFont) *reinterpret_cast<void**>(font) = chosenFont;
         *reinterpret_cast<int32_t*>(font + P::off::FSlateFontInfo_Size) = 16;
         // No outline; the native labels have none.

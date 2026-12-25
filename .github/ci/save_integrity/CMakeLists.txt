@@ -45,6 +45,14 @@ target_include_directories(b02_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/stubs" "$
 foreach(name b024-park-2x257 b025-break-extract b026-drone-policy)
     add_test(NAME ${name} COMMAND b02_test ${name})
 endforeach()
+add_executable(b03_test b03_test.cpp)
+target_compile_features(b03_test PRIVATE cxx_std_20)
+target_compile_options(b03_test PRIVATE /utf-8 /EHsc)
+target_compile_definitions(b03_test PRIVATE NOMINMAX)
+target_include_directories(b03_test PRIVATE "${mod}/include")
+foreach(name b031-dir-scan b033-loop-guard b034-object-aba b035-overlay-textures)
+    add_test(NAME ${name} COMMAND b03_test ${name})
+endforeach()
 foreach(test backup partial named-slot profile locked-primary locked-backup collision recovery reuse
              join-main join-caves join-cross-map join-travel join-invalid join-at-host
              travel-refusal travel-clip travel-change

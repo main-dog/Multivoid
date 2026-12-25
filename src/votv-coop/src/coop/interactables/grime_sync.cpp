@@ -23,6 +23,7 @@
 
 #include "ue_wrap/engine/engine.h"          // TryGetActorLocation (the grime's world position -> posKey)
 #include "ue_wrap/devices/grime.h"
+#include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/script_gate.h"
@@ -178,13 +179,15 @@ std::wstring PosKey(void* grime) {
 uint32_t g_indexGen = 0;
 bool IndexCurrent() { return g_indexGen == ue_wrap::world_identity::Generation(); }
 
-void* ResolveFast(const std::wstring& key) {
-    if (!IndexCurrent()) return nullptr;  // a stale-generation index is another world's actors
+bool ResolveFast(const std::wstring& key, Ref& out) {
+    if (!IndexCurrent()) return false;  // a stale-generation index is another world's actors
     std::lock_guard<std::mutex> lk(g_indexMutex);
     auto it = g_byKey.find(key);
-    if (it != g_byKey.end() && Holds(it->second))
-        return it->second.actor;
-    return nullptr;
+    if (it != g_byKey.end() && Holds(it->second)) {
+        out = it->second;
+        return true;
+    }
+    return false;
 }
 
 // Lowers the floor of `key` to `value`; true when it moved.
@@ -199,11 +202,13 @@ bool Lower(const std::wstring& key, float value) {
 // Write `target` into a live decal and repaint it, unless it already reads that -- or, `lowerOnly`, unless
 // it already reads that or less: a fall lowers a decal and never raises one this peer cleaned further.
 // The apply runs no verb, so it is never heard back as a fall.
-void ApplyResolved(void* actor, const std::wstring& key, float target, const char* why, bool lowerOnly) {
+void ApplyResolved(const Ref& ref, const std::wstring& key, float target, const char* why, bool lowerOnly) {
+    if (!Holds(ref)) return;
     float cur = 0.f;
-    if (!G::ReadProcess(actor, cur) || std::fabs(target - cur) < kProcessEps) return;
+    if (!G::ReadProcess(ref.actor, cur) || std::fabs(target - cur) < kProcessEps) return;
     if (lowerOnly && cur < target) return;
-    const bool ok = G::WriteProcessAndApply(actor, target);
+    if (!Holds(ref)) return;
+    const bool ok = G::WriteProcessAndApply(ref.actor, target);
     if (ProbeLog() || !ok)
         UE_LOGI("grime: applied process=%.3f (was %.3f, %s) ok=%d key='%ls'", target, cur, why, ok ? 1 : 0,
                 key.c_str());
@@ -292,7 +297,7 @@ size_t HubPassComplete(void*, bool isFull, uint32_t worldGen) {
             if (it == floor.end()) continue;
             float cur = 0.f;
             if (!G::ReadProcess(f.ref.actor, cur) || cur <= it->second + kProcessEps) continue;
-            ApplyResolved(f.ref.actor, f.key, it->second, "floor at index", /*lowerOnly=*/true);
+            ApplyResolved(f.ref, f.key, it->second, "floor at index", /*lowerOnly=*/true);
             ++lowered;
         }
     }
@@ -302,7 +307,7 @@ size_t HubPassComplete(void*, bool isFull, uint32_t worldGen) {
         for (const auto& f : g_scanFound) {
             const auto it = parked.find(f.exact);
             if (it == parked.end() || !Holds(f.ref)) continue;
-            ApplyResolved(f.ref.actor, f.key, it->second.value, "its stream-out", /*lowerOnly=*/true);
+            ApplyResolved(f.ref, f.key, it->second.value, "its stream-out", /*lowerOnly=*/true);
             parked.erase(it);
             ++lowered;
         }
@@ -340,7 +345,7 @@ bool g_fixWatched = false;
 bool g_endSubscribed = false;
 
 // The decal a verb is running on and its process before the body. A verb never nests on one decal.
-void* g_lowering = nullptr;
+ue_wrap::CachedObjRef g_lowering;
 float g_before = 0.f;
 
 // The decal's cross-peer key, from the index's cache: only for a decal the current world's index holds
@@ -374,16 +379,17 @@ void Send(const std::wstring& key, float value) {
 }
 
 sg::Verdict OnLowerPre(const sg::Call& call) {
-    g_lowering = nullptr;
-    if (call.object && G::IsGrime(call.object) && G::ReadProcess(call.object, g_before)) g_lowering = call.object;
+    g_lowering.Reset();
+    if (call.object && G::IsGrime(call.object) && G::ReadProcess(call.object, g_before))
+        g_lowering.Set(call.object);
     return sg::Verdict::Run;
 }
 
 // After the body: the process it left, sent when it fell. A verb that took it below zero destroyed the
 // decal inside the body; its end of play sends the wipe instead (OnGrimeEnd).
 void OnLowerPost(const sg::Call& call) {
-    if (!g_lowering || call.object != g_lowering) return;
-    g_lowering = nullptr;
+    if (!g_lowering.Is(call.object)) return;
+    g_lowering.Reset();
     const int32_t idx = R::InternalIndexOf(call.object);
     if (!R::IsLiveByIndex(call.object, idx)) return;
     float cur = 0.f;
@@ -451,8 +457,9 @@ void OnReliable(const coop::net::KeyedScalarPayload& payload, uint8_t senderPeer
     auto& floor = Floor();
     if (adopt) floor[key] = payload.value;
     else if (!Lower(key, payload.value)) return;  // not below what this peer already holds
-    if (void* actor = ResolveFast(key))
-        ApplyResolved(actor, key, floor[key], adopt ? "adopted" : "a peer's fall", /*lowerOnly=*/!adopt);
+    Ref ref{};
+    if (ResolveFast(key, ref))
+        ApplyResolved(ref, key, floor[key], adopt ? "adopted" : "a peer's fall", /*lowerOnly=*/!adopt);
 }
 
 void QueueConnectBroadcastForSlot(int peerSlot) {

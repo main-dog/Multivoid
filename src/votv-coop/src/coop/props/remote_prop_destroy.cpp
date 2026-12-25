@@ -342,6 +342,7 @@ void ConsumeLocalActor(void* actor) {
     // does; a no-op on an unpinned game native.
     coop::trash_mirror::Unpin(actor);
     if (coop::drone_sync::OnSackDestroyReceived(actor)) return;
+    ue_wrap::engine::ReleaseMainPlayerGrabIfHolding(coop::players::Registry::Get().Local(), actor);
     R::CallFunction(actor, g_destroyActorFn, nullptr);
 }
 
@@ -353,6 +354,7 @@ void DestroyEchoSuppressed(void* actor) {
     ClearAnyDriveFor(actor);
     if (ResolveDestroyFn()) {
         coop::prop_echo_suppress::MarkIncomingDestroy(actor);
+        ue_wrap::engine::ReleaseMainPlayerGrabIfHolding(coop::players::Registry::Get().Local(), actor);
         R::CallFunction(actor, g_destroyActorFn, nullptr);
     } else {
         // Drop with a warning, as the other destroy paths do, not a silent no-op.

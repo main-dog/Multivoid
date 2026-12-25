@@ -13,6 +13,7 @@
 #include "coop/player/local_body.h"
 #include "coop/player/players_registry.h"
 #include "ue_wrap/actors/puppet.h"
+#include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/types.h"
@@ -34,9 +35,8 @@ namespace R   = ue_wrap::reflection;
 namespace CM  = coop::client_model;
 
 // Game-thread mannequin state.
-void*       g_mannequin    = nullptr;
-int32_t     g_mannequinIdx = -1;
-std::string g_appliedSkin;   // the skin currently on the mannequin
+ue_wrap::CachedObjRef g_mannequin;
+std::string           g_appliedSkin;   // the skin currently on the mannequin
 
 // Render-thread -> game-thread handoff.
 std::atomic<uint64_t> g_lastActiveMs{0};  // last Activate() call -- the keep-alive stamp
@@ -64,17 +64,15 @@ void SpawnMannequin() {
         return;
     }
     E::SetActorEnableCollision(m, false);  // display-only: no block, no pickup, no step-on
-    g_mannequin    = m;
-    g_mannequinIdx = R::InternalIndexOf(m);
+    g_mannequin.Set(m);
     g_appliedSkin.clear();  // force a fresh apply on the next Tick
     UE_LOGI("skin_preview: mannequin spawned %p (display-only)", m);
 }
 
 void HideMannequin() {
-    if (!g_mannequin) return;
-    if (R::IsLiveByIndex(g_mannequin, g_mannequinIdx)) E::DestroyActor(g_mannequin);
-    g_mannequin    = nullptr;
-    g_mannequinIdx = -1;
+    if (!g_mannequin.Raw()) return;
+    if (void* m = g_mannequin.Get()) E::DestroyActor(m);
+    g_mannequin.Reset();
     g_appliedSkin.clear();
     UE_LOGI("skin_preview: mannequin hidden");
 }
@@ -96,11 +94,20 @@ void Tick() {
     const bool panelActive = (lastActive != 0) && (now - lastActive) <= kHideAfterMs;
 
     if (!panelActive) {
-        if (g_mannequin) HideMannequin();
+        if (g_mannequin.Raw()) HideMannequin();
         return;
     }
-    if (!g_mannequin) SpawnMannequin();
-    if (!g_mannequin || !R::IsLiveByIndex(g_mannequin, g_mannequinIdx)) return;
+    void* mannequin = g_mannequin.Get();
+    if (!mannequin) {
+        // World change or external destroy invalidated the cached mannequin (RAW-291): clear and stand it up again.
+        if (g_mannequin.Raw()) {
+            g_mannequin.Reset();
+            g_appliedSkin.clear();
+        }
+        SpawnMannequin();
+        mannequin = g_mannequin.Get();
+    }
+    if (!mannequin) return;
 
     // Apply the pending skin (hovered / current) if it changed.
     std::string want;
@@ -110,7 +117,7 @@ void Tick() {
     }
     if (!want.empty() && want != g_appliedSkin) {
         void* nativeMesh = coop::local_body::NativeBodyMesh();
-        if (CM::ApplySkinToBody(g_mannequin, want, nativeMesh)) {
+        if (CM::ApplySkinToBody(mannequin, want, nativeMesh)) {
             UE_LOGI("skin_preview: applied '%s' to mannequin", want.c_str());
         } else {
             UE_LOGW("skin_preview: apply '%s' failed (mesh missing?) -- mannequin keeps previous",
@@ -133,8 +140,8 @@ void Tick() {
         camLoc.X + fwd.X * kForwardCm + right.X * kRightCm,
         camLoc.Y + fwd.Y * kForwardCm + right.Y * kRightCm,
         camLoc.Z - 20.f };
-    E::SetActorLocation(g_mannequin, pos);
-    E::SetActorRotation(g_mannequin, ue_wrap::FRotator{0.f, camRot.Yaw + 180.f, 0.f});
+    E::SetActorLocation(mannequin, pos);
+    E::SetActorRotation(mannequin, ue_wrap::FRotator{0.f, camRot.Yaw + 180.f, 0.f});
 }
 
 void OnDisconnect() {

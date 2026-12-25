@@ -4,6 +4,7 @@
 #include "coop/props/trash_mirror.h"
 
 #include "coop/dev/pile_defer_drill.h"  // [dev] the pile deferral drill counts a deferred eid's mirrors
+#include "coop/player/players_registry.h"  // local player grab release before destroy (RAW-677)
 #include "coop/element/element.h"
 #include "coop/element/element_deleter.h"
 #include "coop/element/mirror_manager.h"
@@ -80,7 +81,10 @@ bool DestroyIfOurs(void* actor) {
     ue_wrap::GcPin pin = std::move(it->second.pin);  // out of the map, released at scope exit
     const int32_t idx = it->second.idx;
     g_made.erase(it);
-    if (R::IsLiveByIndex(actor, idx)) E::DestroyActor(actor);
+    if (R::IsLiveByIndex(actor, idx)) {
+        E::ReleaseMainPlayerGrabIfHolding(coop::players::Registry::Get().Local(), actor);
+        E::DestroyActor(actor);
+    }
     return true;
 }
 
@@ -189,6 +193,7 @@ void Retire(coop::element::ElementId eid, bool authoritative) {
             // destroy observer does not broadcast it back as this peer's news.
             coop::prop_element_tracker::UnmarkKnownKeyedProp(actor);
             coop::prop_echo_suppress::MarkIncomingDestroy(actor);
+            E::ReleaseMainPlayerGrabIfHolding(coop::players::Registry::Get().Local(), actor);
             E::DestroyActor(actor);
             destroyed = true;
         }
