@@ -20,4 +20,7 @@ Runs Classify(const std::wstring& line);
 // box, a rufus, a thiccfus): the host holds a typist to its own budget of these.
 bool SpawnsEveryCall(const std::wstring& line);
 
+// False for destructive host debug rows that a guest must never execute on the host world.
+bool GuestAllowed(const std::wstring& line);
+
 }  // namespace coop::sat_console_table

@@ -2,6 +2,7 @@
 
 #include "coop/cheats/cheat_run.h"
 
+#include "coop/cheats/cheat_policy.h"
 #include "coop/cheats/item_spawn.h"
 #include "coop/config/config.h"
 #include "coop/config/config_registry.h"
@@ -35,15 +36,18 @@ Outcome Done(CheatReason r, int done = 0) { return Outcome{r, done}; }
 Outcome RunSpawn(const Request& r, int senderSlot) {
     const int maxCount = senderSlot == 0 ? kHostMaxCount : coop::net::kCheatMaxCount;
     if (r.count < 1 || r.count > maxCount) return Done(CheatReason::BadRequest);
+    if (senderSlot != 0 && coop::cheats::policy::IsExplosiveItemName(r.name))
+        return Done(CheatReason::Refused);
     // Where: in front of the asker, or at a player who is in the session. The asker's own body is its slot.
     const bool inFront = r.target == coop::net::kCheatInFront;
     const int slot = inFront ? senderSlot : r.target;
     int spawned = 0;
-    switch (coop::cheats::item_spawn::Spawn(r.name, r.count, slot, inFront, &spawned)) {
+    switch (coop::cheats::item_spawn::Spawn(r.name, r.count, slot, inFront, &spawned, /*blockExplosives=*/senderSlot != 0)) {
         case coop::cheats::item_spawn::Result::Ok: return Done(CheatReason::Ok, spawned);
         case coop::cheats::item_spawn::Result::UnknownItem: return Done(CheatReason::UnknownItem);
         case coop::cheats::item_spawn::Result::NoPlace: return Done(inFront ? CheatReason::NotReady : CheatReason::NoTarget);
         case coop::cheats::item_spawn::Result::Failed: return Done(CheatReason::Failed);
+        case coop::cheats::item_spawn::Result::Refused: return Done(CheatReason::Refused);
     }
     return Done(CheatReason::Failed);
 }
@@ -61,10 +65,16 @@ Outcome RunPoints(const Request& r, int senderSlot) {
     return Done(CheatReason::Ok);
 }
 
+bool AllowedForPlayer(const ET::EventInfo& ev) {
+    return ev.risk == ET::Risk::Safe &&
+           ev.cat != ET::Category::Story &&
+           ev.cat != ET::Category::Teleport;
+}
+
 Outcome RunEvent(const Request& r, int senderSlot) {
     const ET::EventInfo* ev = FindEvent(r.name);
     if (!ev) return Done(CheatReason::UnknownEvent);
-    if (senderSlot != 0 && ev->risk == ET::Risk::Dangerous) return Done(CheatReason::Refused);
+    if (senderSlot != 0 && !AllowedForPlayer(*ev)) return Done(CheatReason::Refused);
     return Done(ET::Trigger(*ev) ? CheatReason::Ok : CheatReason::Failed);
 }
 
@@ -85,7 +95,7 @@ Outcome Run(const Request& r, int senderSlot) {
 bool EventOpenToPlayers(const char* eventName) {
     if (!eventName) return false;
     const ET::EventInfo* ev = FindEvent(eventName);
-    return ev && ev->risk != ET::Risk::Dangerous;
+    return ev && AllowedForPlayer(*ev);
 }
 
 }  // namespace coop::cheats

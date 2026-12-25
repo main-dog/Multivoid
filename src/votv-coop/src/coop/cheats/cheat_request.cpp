@@ -2,6 +2,7 @@
 
 #include "coop/cheats/cheat_request.h"
 
+#include "coop/cheats/cheat_policy.h"
 #include "coop/cheats/cheat_run.h"
 #include "coop/comms/chat_feed.h"
 #include "coop/config/config.h"
@@ -9,6 +10,7 @@
 #include "coop/net/intent_bucket.h"
 #include "coop/net/net_clock.h"
 #include "coop/net/session.h"
+#include "coop/permissions/permission_host.h"
 #include "coop/player/players_registry.h"
 #include "coop/player/roster_ledger.h"
 #include "coop/text/utf8_codec.h"
@@ -33,9 +35,9 @@ using coop::net::CheatReason;
 
 constexpr size_t kReasons = static_cast<size_t>(CheatReason::Count);
 
-// A player's budget: a burst of eight (a row of preset presses), then three a second. A button a person can hold down
-// costs the host nothing past it.
-constexpr coop::net::IntentBudget kBudget{8.0f, 3.0f};
+// A player's budget: a burst of ten (matches kCheatMaxCount), then three a second. Spawn requests charge
+// their item count so a 10-item batch consumes 10 tokens instead of 1 (RAW-036).
+constexpr coop::net::IntentBudget kBudget{10.0f, 3.0f};
 constexpr uint64_t kSayEveryMs = 10000;
 
 std::atomic<coop::net::Session*> g_session{nullptr};
@@ -262,16 +264,6 @@ void OnRequest(const coop::net::CheatRequestPayload& p, uint8_t senderSlot) {
         return;
     }
     const uint64_t now = coop::net::NowMs();
-    if (!g_bucket[senderSlot].Take(kBudget, now)) {
-        if (now >= g_nextSayMs[senderSlot]) {
-            g_nextSayMs[senderSlot] = now + kSayEveryMs;
-            UE_LOGI("cheats: slot %u is over its request rate; requests dropped", static_cast<unsigned>(senderSlot));
-            Outcome rate;
-            rate.reason = CheatReason::Rate;
-            Answer(*s, senderSlot, p, rate);   // told once per window, then dropped without an answer
-        }
-        return;
-    }
     const std::string nick = coop::text::ToUtf8(coop::roster_ledger::DisplayName(senderSlot));
 
     Request r;
@@ -281,16 +273,45 @@ void OnRequest(const coop::net::CheatRequestPayload& p, uint8_t senderSlot) {
     const bool shapeOk = nameLen < sizeof(p.name) && PrintableAscii(p.name, nameLen) &&
                          p.op >= static_cast<uint8_t>(CheatOp::SpawnItem) && p.op <= static_cast<uint8_t>(CheatOp::Event);
     if (!shapeOk) {
+        if (!g_bucket[senderSlot].Take(kBudget, now)) {
+            if (now >= g_nextSayMs[senderSlot]) {
+                g_nextSayMs[senderSlot] = now + kSayEveryMs;
+                Outcome rate;
+                rate.reason = CheatReason::Rate;
+                Answer(*s, senderSlot, p, rate);
+            }
+            return;
+        }
         o.reason = CheatReason::BadRequest;
         UE_LOGI("cheats: slot %u (%s) sent a malformed request (op %u) -> %s", static_cast<unsigned>(senderSlot),
                 nick.c_str(), static_cast<unsigned>(p.op), ReasonName(o.reason));
     } else {
-        r.op = static_cast<CheatOp>(p.op);
+        const auto op = static_cast<CheatOp>(p.op);
+        const int cost = (op == CheatOp::SpawnItem)
+                             ? coop::cheats::policy::SpawnTokenCost(p.count, coop::net::kCheatMaxCount)
+                             : 1;
+        if (!g_bucket[senderSlot].TakeCost(kBudget, now, static_cast<float>(cost))) {
+            if (now >= g_nextSayMs[senderSlot]) {
+                g_nextSayMs[senderSlot] = now + kSayEveryMs;
+                UE_LOGI("cheats: slot %u is over its request rate (cost=%d); requests dropped",
+                        static_cast<unsigned>(senderSlot), cost);
+                Outcome rate;
+                rate.reason = CheatReason::Rate;
+                Answer(*s, senderSlot, p, rate);   // told once per window, then dropped without an answer
+            }
+            return;
+        }
+        r.op = op;
         r.name.assign(p.name, nameLen);
         r.count = p.count;
         r.target = p.target;
         r.amount = p.amount;
+        const std::string proved =
+            s->ProvedGuidForSlotWithToken(senderSlot, coop::roster_ledger::Get(senderSlot).bornGeneration);
         if (!s->IsSlotWorldReady(senderSlot)) o.reason = CheatReason::NotReady;
+        else if (!proved.empty() &&
+                 !coop::permissions::host::Allows(proved, "multivoid.cheats.use", /*defaultGranted=*/true, /*owner=*/false))
+            o.reason = CheatReason::Refused;
         else o = Run(r, senderSlot);
         UE_LOGI("cheats: slot %u (%s) asked for %s -> %s", static_cast<unsigned>(senderSlot), nick.c_str(),
                 Describe(r).c_str(), ReasonName(o.reason));

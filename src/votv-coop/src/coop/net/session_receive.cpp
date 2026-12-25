@@ -339,6 +339,8 @@ void Session::HandleMessage(int peerSlot, uint32_t hConn, const void* data, int 
         // (save_transfer's heap assembler) on the net thread; it never enters the inbox and is
         // never relayed (host to one client only).
         if (static_cast<ReliableKind>(rh.kind) == ReliableKind::SaveTransferChunk) {
+            if (cfg_.role != Role::Client || peerSlot != 0 || !peer_admission::ClientProvedHost())
+                return;
             if (len < static_cast<int>(sizeof(PacketHeader) + sizeof(ReliableHeader)) + payloadLen) return;
             if (BulkSinkFn sink = bulkSink_.load(std::memory_order_acquire)) {
                 sink(static_cast<const uint8_t*>(data) + sizeof(PacketHeader) + sizeof(ReliableHeader),
@@ -417,10 +419,18 @@ void Session::HandleMessage(int peerSlot, uint32_t hConn, const void* data, int 
         // and in the same lane order as the chunks: diverted for ordering, not size, and the sole
         // Begin path (two paths for one message is what created the window).
         if (static_cast<ReliableKind>(rh.kind) == ReliableKind::SaveTransferBegin) {
+            if (cfg_.role != Role::Client || peerSlot != 0 || !peer_admission::ClientProvedHost())
+                return;
             if (BulkSinkFn sink = saveBeginSink_.load(std::memory_order_acquire)) {
                 sink(static_cast<const uint8_t*>(data) + sizeof(PacketHeader) + sizeof(ReliableHeader),
                      payloadLen);
             }
+            return;
+        }
+        // Voice-muted guests must not relay spoofed VoiceState updates to other clients.
+        if (cfg_.role == Role::Host &&
+            static_cast<ReliableKind>(rh.kind) == ReliableKind::VoiceState &&
+            peerSlot >= 1 && peerSlot < kMaxPeers && IsSlotVoiceMuted(peerSlot)) {
             return;
         }
         {

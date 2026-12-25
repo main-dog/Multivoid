@@ -186,6 +186,21 @@ ApplyResult Apply(const HolderKey& key, const std::function<bool(Model& copy, st
         return out;
     }
     LiveChecker();  // adopts a pending publish: OnHostStart publishes only before the session starts
+    if (g_broken)
+        return Refused({"The permission files are broken; fix them and run /mv reload first."});
+    if (!callerIsOwner && key.kind == HolderKind::User) {
+        const std::string ownerGuid = coop::net::peer_identity::LocalGuid();
+        if (!ownerGuid.empty() && key.name.size() == ownerGuid.size()) {
+            bool same = true;
+            for (size_t i = 0; i < key.name.size(); ++i) {
+                char a = key.name[i], b = ownerGuid[i];
+                if (a >= 'A' && a <= 'Z') a = static_cast<char>(a + ('a' - 'A'));
+                if (b >= 'A' && b <= 'Z') b = static_cast<char>(b + ('a' - 'A'));
+                if (a != b) { same = false; break; }
+            }
+            if (same) return Refused({"Only the host can edit the host's own permissions."});
+        }
+    }
     if (g_serverDir.empty()) return Refused({"The server folder is not available."});
     const std::filesystem::path dir = StoreDir();
 

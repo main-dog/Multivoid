@@ -7,6 +7,7 @@
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/sdk_profile.h"
+#include "ue_wrap/engine/world_identity.h"
 #include "ue_wrap/world/world_singleton.h"
 
 #include <atomic>
@@ -45,6 +46,7 @@ bool Shown(int vis) { return vis == 0 || vis == 3 || vis == 4; }
 
 // Open() ran and no Close() has since. Written on the game thread, read by the key watcher.
 std::atomic<bool> g_open{false};
+std::atomic<uint32_t> g_openWorldGen{0};
 
 // The menu's search box holds the keyboard: a Q typed there is a letter of the search.
 bool SearchHasKeyboard(void* widget) {
@@ -157,16 +159,52 @@ bool Open(void* localPlayer) {
     }
 
     const int visAfter = ReadVis(widget);
+    g_openWorldGen.store(ue_wrap::world_identity::Generation(), std::memory_order_release);
     g_open.store(true, std::memory_order_release);
     UE_LOGI("spawn_menu::Open: native SetVisibility + opened() + GameAndUI input -- "
             "visibility %d -> %d (4=SelfHitTestInvisible)", visBefore, visAfter);
     return true;
 }
 
-bool IsOpen() { return g_open.load(std::memory_order_acquire); }
+bool IsOpen() {
+    if (!g_open.load(std::memory_order_acquire)) return false;
+    const uint32_t stamped = g_openWorldGen.load(std::memory_order_acquire);
+    const uint32_t nowGen = ue_wrap::world_identity::Generation();
+    if (stamped != 0 && stamped != nowGen) {
+        g_open.store(false, std::memory_order_release);
+        g_openWorldGen.store(0, std::memory_order_release);
+        return false;
+    }
+    return true;
+}
+
+void OnWorldChange(void* localPlayer) {
+    const bool wasOpen = g_open.exchange(false, std::memory_order_acq_rel);
+    g_openWorldGen.store(0, std::memory_order_release);
+    if (!wasOpen || !localPlayer) return;
+    if (void* pc = ue_wrap::engine::GetController(localPlayer)) {
+        static void* sWblCdo = nullptr;
+        static void* sGameOnlyFn = nullptr;
+        if (!sWblCdo) sWblCdo = R::FindClassDefaultObject(L"WidgetBlueprintLibrary");
+        if (sWblCdo && !sGameOnlyFn)
+            sGameOnlyFn = R::FindFunction(R::ClassOf(sWblCdo), L"SetInputMode_GameOnly");
+        if (sWblCdo && sGameOnlyFn) {
+            ue_wrap::ParamFrame f(sGameOnlyFn);
+            if (f.valid()) {
+                f.Set<void*>(L"PlayerController", pc);
+                ue_wrap::Call(sWblCdo, f);
+            }
+        }
+        static int32_t sCursorOff = -2;
+        if (sCursorOff == -2) sCursorOff = R::FindPropertyOffset(R::ClassOf(pc), L"bShowMouseCursor");
+        if (sCursorOff >= 0) *(reinterpret_cast<uint8_t*>(pc) + sCursorOff) = 0;
+    }
+    UE_LOGI("spawn_menu::OnWorldChange: cleared stale open state and restored GameOnly input");
+}
 
 bool Close(void* localPlayer) {
     g_open.store(false, std::memory_order_release);
+    g_openWorldGen.store(0, std::memory_order_release);
     // (1) THE LOAD-BEARING UN-STICK: restore SetInputMode_GameOnly + hide the cursor. Open() leaves
     // the player in GameAndUI/cursor mode (spawn_menu.cpp Open() @ SetInputMode_GameAndUIEx + cursor);
     // without this the world interaction/use trace stays dead. Do it FIRST and unconditionally (even

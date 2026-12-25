@@ -21,6 +21,12 @@ std::string NotChangedHere(const char* key) {
     return std::string(key) + " holds a credential; it is not set by a command.";
 }
 
+bool IsHostOnlySetting(const char* key) {
+    if (!key) return false;
+    const std::string_view k(key);
+    return k == "net.allow_player_cheats" || k == "net.allow_other_builds";
+}
+
 // The row the first argument names, or null with the reply already made.
 const config_registry::Row* NamedRow(const Ports& p, Context& ctx) {
     const std::string& word = ctx.texts[0];
@@ -51,6 +57,10 @@ Handler SetHandler(const Ports& p) {
     return [p](Context& ctx) {
         const config_registry::Row* row = NamedRow(p, ctx);
         if (row == nullptr) return;
+        if (!ctx.caller.isOperator && IsHostOnlySetting(row->key)) {
+            ctx.Reply(std::string(row->key) + " can only be changed by the host.");
+            return;
+        }
         const std::string& value = ctx.texts[1];
         std::string why;
         if (!p.valid(row, value, &why)) { ctx.Reply(std::string(row->key) + ": " + why); return; }
@@ -78,6 +88,10 @@ Handler ResetHandler(const Ports& p) {
     return [p](Context& ctx) {
         const config_registry::Row* row = NamedRow(p, ctx);
         if (row == nullptr) return;
+        if (!ctx.caller.isOperator && IsHostOnlySetting(row->key)) {
+            ctx.Reply(std::string(row->key) + " can only be changed by the host.");
+            return;
+        }
         const std::string before = p.current(row);
         switch (p.reset(row)) {
             case SetResult::Saved: {

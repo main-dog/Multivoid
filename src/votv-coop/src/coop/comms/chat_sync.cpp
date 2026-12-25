@@ -17,6 +17,8 @@
 #include "coop/net/protocol.h"
 #include "coop/net/refusal_tally.h"
 #include "coop/net/session.h"
+#include "coop/permissions/permission_host.h"
+#include "coop/player/roster_ledger.h"
 #include "coop/session/player_handshake.h"
 
 #include "ue_wrap/core/game_thread.h"
@@ -335,6 +337,16 @@ void OnReliable(const uint8_t* bytes, size_t len, int senderSlot) {
         // protocol. Said through the tally, so a host that sends them cannot make the log the cost.
         Refuse(senderSlot, "a chat intent reached a client; chat is host-authored");
         return;
+    }
+    if (senderSlot > 0 && senderSlot < coop::net::kMaxPeers) {
+        if (auto* s = g_session.load(std::memory_order_acquire)) {
+            const uint32_t gen = coop::roster_ledger::Get(senderSlot).bornGeneration;
+            const std::string proved = s->ProvedGuidForSlotWithToken(senderSlot, gen);
+            if (proved.empty() || !coop::permissions::host::Allows(proved, "multivoid.chat", true, false)) {
+                Refuse(senderSlot, "chat denied by permissions");
+                return;
+            }
+        }
     }
     // Source's chat flood guard, FIRST: every message is an attempt, judged before its length, its
     // decode or its novelty charge, as Source's say meets CanPlayerTalk before Host_Say reads the text

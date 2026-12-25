@@ -63,6 +63,8 @@ void Session::StoreVoiceFrame(int routeSlot, int peerSlot, const void* data, int
     const int minLen = static_cast<int>(sizeof(PacketHeader)) + kVoiceFrameHeadBytes;
     if (len < minLen) return;
     if (routeSlot < 0 || routeSlot >= kMaxPeers) return;  // ring index safety
+    if (cfg_.role == Role::Host && peerSlot >= 1 && peerSlot < kMaxPeers && IsSlotVoiceMuted(peerSlot))
+        return;  // voice revoked by host permissions; drop before ring or relay
     const int bodyLen = len - static_cast<int>(sizeof(PacketHeader));
     VoiceFrameMsg vm{};
     vm.senderSlot = static_cast<int8_t>(routeSlot);

@@ -52,7 +52,7 @@ bool TryDeflate(const std::vector<uint8_t>& raw, std::vector<uint8_t>& outWire) 
 }
 
 bool FinishAssembly(std::vector<uint8_t>&& wire, bool deflated, uint8_t senderSlot, uint32_t seq,
-                    std::vector<uint8_t>& outBlob) {
+                    bool logRefusal, std::vector<uint8_t>& outBlob) {
     if (!deflated) {
         outBlob = std::move(wire);
         return true;
@@ -62,16 +62,20 @@ bool FinishAssembly(std::vector<uint8_t>&& wire, bool deflated, uint8_t senderSl
     const size_t packed = wire.size() - kDeflateHeadBytes;
     if (rawLen == 0 || rawLen > MaxInflatedBytes() ||
         static_cast<uint64_t>(rawLen) > static_cast<uint64_t>(packed) * kMaxInflateRatio + 64u) {
-        UE_LOGW("blob_chunks: refused hostile deflated header from slot %u (seq=%u, raw=%u, wire=%zu)",
-                static_cast<unsigned>(senderSlot), seq, rawLen, wire.size());
+        if (logRefusal) {
+            UE_LOGW("blob_chunks: refused hostile deflated header from slot %u (seq=%u, raw=%u, wire=%zu)",
+                    static_cast<unsigned>(senderSlot), seq, rawLen, wire.size());
+        }
         return false;
     }
     std::vector<uint8_t> inflated(rawLen);
     mz_ulong outLen = rawLen;
     if (mz_uncompress(inflated.data(), &outLen, wire.data() + kDeflateHeadBytes,
                       static_cast<mz_ulong>(packed)) != MZ_OK || outLen != rawLen) {
-        UE_LOGW("blob_chunks: failed to inflate blob from slot %u (seq=%u, raw=%u, wire=%zu)",
-                static_cast<unsigned>(senderSlot), seq, rawLen, wire.size());
+        if (logRefusal) {
+            UE_LOGW("blob_chunks: failed to inflate blob from slot %u (seq=%u, raw=%u, wire=%zu)",
+                    static_cast<unsigned>(senderSlot), seq, rawLen, wire.size());
+        }
         return false;
     }
     outBlob = std::move(inflated);
@@ -177,6 +181,11 @@ bool SendBlobToSlot(coop::net::Session* s, int peerSlot, coop::net::ReliableKind
                         });
 }
 
+bool Assembler::ShouldLogRefusal(uint8_t senderSlot) {
+    const uint64_t n = ++refusalLogs_[senderSlot];
+    return (n & (n - 1u)) == 0u;
+}
+
 bool Assembler::OnChunk(const coop::net::BlobChunkPayload& p, uint8_t senderSlot,
                         std::vector<uint8_t>& outBlob) {
     const bool deflated = (p.chunkLen & kChunkFlagDeflated) != 0;
@@ -200,9 +209,11 @@ bool Assembler::OnChunk(const coop::net::BlobChunkPayload& p, uint8_t senderSlot
         for (const auto& kv : map_)
             if (kv.first.first == senderSlot) ++fromSender;
         if (fromSender >= kMaxAssembliesPerSender) {
-            UE_LOGW("blob_chunks: sender %u has %zu concurrent assemblies (cap %zu) -- dropping new "
-                    "blobSeq=%u", static_cast<unsigned>(senderSlot), fromSender,
-                    kMaxAssembliesPerSender, p.blobSeq);
+            if (ShouldLogRefusal(senderSlot)) {
+                UE_LOGW("blob_chunks: sender %u has %zu concurrent assemblies (cap %zu) -- dropping new "
+                        "blobSeq=%u", static_cast<unsigned>(senderSlot), fromSender,
+                        kMaxAssembliesPerSender, p.blobSeq);
+            }
             return false;
         }
     }
@@ -228,7 +239,12 @@ bool Assembler::OnChunk(const coop::net::BlobChunkPayload& p, uint8_t senderSlot
         std::vector<uint8_t> wire = std::move(fresh.blob);
         const bool wasDeflated = fresh.deflated;
         map_.erase(key);
-        return FinishAssembly(std::move(wire), wasDeflated, senderSlot, p.blobSeq, outBlob);
+        const bool ok = FinishAssembly(std::move(wire), wasDeflated, senderSlot, p.blobSeq, false, outBlob);
+        if (!ok && wasDeflated && ShouldLogRefusal(senderSlot)) {
+            UE_LOGW("blob_chunks: dropped invalid deflated blob from slot %u (seq=%u)",
+                    static_cast<unsigned>(senderSlot), p.blobSeq);
+        }
+        return ok;
     }
     a.blob.insert(a.blob.end(), p.data, p.data + len);
     ++a.gotChunks;
@@ -237,7 +253,12 @@ bool Assembler::OnChunk(const coop::net::BlobChunkPayload& p, uint8_t senderSlot
     std::vector<uint8_t> wire = std::move(a.blob);
     const bool wasDeflated = a.deflated;
     map_.erase(key);
-    return FinishAssembly(std::move(wire), wasDeflated, senderSlot, p.blobSeq, outBlob);
+    const bool ok = FinishAssembly(std::move(wire), wasDeflated, senderSlot, p.blobSeq, false, outBlob);
+    if (!ok && wasDeflated && ShouldLogRefusal(senderSlot)) {
+        UE_LOGW("blob_chunks: dropped invalid deflated blob from slot %u (seq=%u)",
+                static_cast<unsigned>(senderSlot), p.blobSeq);
+    }
+    return ok;
 }
 
 void Assembler::Sweep(std::chrono::steady_clock::time_point now, std::chrono::seconds ttl) {
@@ -247,7 +268,10 @@ void Assembler::Sweep(std::chrono::steady_clock::time_point now, std::chrono::se
     }
 }
 
-void Assembler::Clear() { map_.clear(); }
+void Assembler::Clear() {
+    map_.clear();
+    refusalLogs_.clear();
+}
 
 void Assembler::ClearSlot(uint8_t senderSlot) {
     // Slot teardown is a ROW TRANSITION: slots recycle lowest-free with no observable absence, so
@@ -258,6 +282,7 @@ void Assembler::ClearSlot(uint8_t senderSlot) {
         if (it->first.first == senderSlot) it = map_.erase(it);
         else ++it;
     }
+    refusalLogs_.erase(senderSlot);
 }
 
 }  // namespace coop::blob_chunks

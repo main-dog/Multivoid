@@ -50,4 +50,9 @@ bool CloseUnlessTyping(void* localPlayer);
 // as its open), so whoever opens it owes the player a way out while this is true.
 bool IsOpen();
 
+// Clears stale open state across world transitions and, if `localPlayer` is non-null, restores
+// GameOnly input and hides the cursor so a travel mid-menu never traps input. GAME THREAD when
+// `localPlayer` is non-null.
+void OnWorldChange(void* localPlayer = nullptr);
+
 }  // namespace ue_wrap::spawn_menu

@@ -30,4 +30,8 @@ void RequestRefresh();
 // landed. Game thread (the host's judge).
 bool Resolve(std::string_view typed, std::wstring& canonical);
 
+// Drop cached catalog state on world transition so the next world reloads its own prop list.
+// Game thread.
+void OnWorldChange();
+
 }  // namespace coop::cheats::item_catalog

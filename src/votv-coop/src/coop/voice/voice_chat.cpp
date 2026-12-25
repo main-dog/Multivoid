@@ -4,8 +4,10 @@
 
 #include "ui/input_focus.h"  // IsOurWindowForeground -- the cross-process key gate
 #include "coop/net/session.h"
+#include "coop/permissions/permission_host.h"
 #include "coop/player/players_registry.h"
 #include "coop/player/remote_player.h"
+#include "coop/player/roster_ledger.h"
 #include "coop/voice/voice_capture.h"
 #include "coop/voice/voice_playback.h"
 
@@ -239,7 +241,45 @@ void Install(coop::net::Session* session) {
 
 void Tick() {
     auto* s = g_session.load(std::memory_order_acquire);
-    if (!s || !s->running() || !g_started || !g_enabled) return;
+    if (!s || !s->running()) return;
+
+    // Keep the net thread's per-slot voice mute mask synced with live permissions whenever the
+    // permission store revision or seated roster generations change. Runs even when local voice
+    // capture/playback is disabled so muted guests are still blocked from relaying to others.
+    if (s->role() == coop::net::Role::Host) {
+        static coop::net::Session* s_lastSession = nullptr;
+        static uint64_t s_lastPermRev = UINT64_MAX;
+        static uint32_t s_lastGen[coop::net::kMaxPeers] = {};
+        const uint64_t rev = coop::permissions::host::Revision();
+        bool changed = (s != s_lastSession) || (rev != s_lastPermRev);
+        if (s != s_lastSession) {
+            s_lastSession = s;
+            for (uint32_t& g : s_lastGen) g = 0;
+        }
+        for (int slot = 1; slot < coop::net::kMaxPeers; ++slot) {
+            const uint32_t gen = s->IsSlotConnected(slot) ? coop::roster_ledger::Get(slot).bornGeneration : 0;
+            if (gen != s_lastGen[slot]) {
+                s_lastGen[slot] = gen;
+                changed = true;
+            }
+        }
+        if (changed) {
+            s_lastPermRev = rev;
+            for (int slot = 1; slot < coop::net::kMaxPeers; ++slot) {
+                const uint32_t gen = s_lastGen[slot];
+                if (gen == 0) {
+                    s->SetSlotVoiceMuted(slot, false);
+                    continue;
+                }
+                const std::string proved = s->ProvedGuidForSlotWithToken(slot, gen);
+                const bool muted = proved.empty() ||
+                                   !coop::permissions::host::Allows(proved, "multivoid.voice", true, false);
+                s->SetSlotVoiceMuted(slot, muted);
+            }
+        }
+    }
+
+    if (!g_started || !g_enabled) return;
 
     // Device-row reopen (a row subscriber raised the flag).
     if (g_restartRequested.exchange(false, std::memory_order_acq_rel)) {
@@ -340,6 +380,9 @@ void Tick() {
 
 void OnVoiceState(const coop::net::VoiceStatePayload& p, uint8_t senderSlot) {
     if (senderSlot >= coop::net::kMaxPeers) return;
+    if (auto* s = g_session.load(std::memory_order_acquire);
+        s && s->role() == coop::net::Role::Host && senderSlot >= 1 && s->IsSlotVoiceMuted(senderSlot))
+        return;
     g_peerState[senderSlot].micMuted = p.micMuted != 0;
     g_peerState[senderSlot].voiceDisabled = p.voiceDisabled != 0;
     g_peerState[senderSlot].known = true;

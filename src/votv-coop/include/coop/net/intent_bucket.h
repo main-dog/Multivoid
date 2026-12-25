@@ -20,6 +20,12 @@ class IntentBucket {
 public:
     // One intent at `nowMs`, a steady clock's milliseconds: true when the bucket holds a token, which it spends.
     bool Take(const IntentBudget& budget, uint64_t nowMs) {
+        return TakeCost(budget, nowMs, 1.0f);
+    }
+
+    // Spend `cost` tokens at `nowMs` (e.g. item count for batch spawns): true when the bucket holds enough.
+    bool TakeCost(const IntentBudget& budget, uint64_t nowMs, float cost) {
+        if (!(cost > 0.0f)) return false;
         if (lastMs_ == 0) {
             tokens_ = budget.burst;
         } else if (nowMs > lastMs_) {
@@ -27,8 +33,8 @@ public:
             if (tokens_ > budget.burst) tokens_ = budget.burst;
         }
         lastMs_ = nowMs;
-        if (tokens_ < 1.0f) return false;
-        tokens_ -= 1.0f;
+        if (tokens_ < cost) return false;
+        tokens_ -= cost;
         return true;
     }
 

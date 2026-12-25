@@ -53,6 +53,17 @@ target_include_directories(b03_test PRIVATE "${mod}/include")
 foreach(name b031-dir-scan b033-loop-guard b034-object-aba b035-overlay-textures)
     add_test(NAME ${name} COMMAND b03_test ${name})
 endforeach()
+add_executable(b04_test b04_test.cpp
+    "${mod}/src/coop/net/udp_port_probe.cpp"
+    "${mod}/src/coop/net/blob_chunks.cpp")
+target_compile_features(b04_test PRIVATE cxx_std_20)
+target_link_libraries(b04_test PRIVATE miniz_save ws2_32)
+target_compile_options(b04_test PRIVATE /utf-8 /EHsc)
+target_compile_definitions(b04_test PRIVATE NOMINMAX)
+target_include_directories(b04_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../blob_chunks/stubs" "${mod}/include")
+foreach(name b041-udp-port-probe b043-identity-policy b045-cheat-policy b047-spill-policy b047-blob-flood)
+    add_test(NAME ${name} COMMAND b04_test ${name})
+endforeach()
 foreach(test backup partial named-slot profile locked-primary locked-backup collision recovery reuse
              join-main join-caves join-cross-map join-travel join-invalid join-at-host
              travel-refusal travel-clip travel-change

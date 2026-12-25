@@ -153,7 +153,10 @@ Handler BanHandler(const Ports& p, bool byAddress) {
             const ModResult r = p.banOffline(t.offlineId.c_str(), reason.c_str(), byAddress);
             switch (r) {
                 case ModResult::Done:
-                    ctx.Reply("Banned " + who + " (offline).");
+                    ctx.Reply(std::string("Banned ") + who + " (offline)." +
+                              (p.lastBanWriteFailed && p.lastBanWriteFailed()
+                                   ? " (Warning: could not save bans.json -- this session only.)"
+                                   : ""));
                     NotifyOthers(p, ctx, "banned", who, reason);
                     Record(p, ctx, t.offlineId, recorded,
                            std::string(byAddress ? "/ban " : "/banid ") + t.offlineId + " " +
@@ -169,7 +172,10 @@ Handler BanHandler(const Ports& p, bool byAddress) {
         const ModResult r = p.ban(TokenOf(*v), reason.c_str(), byAddress);
         switch (r) {
             case ModResult::Done:
-                ctx.Reply("Banned " + v->nick + " (" + ShortId(v->playerId) + ").");
+                ctx.Reply(std::string("Banned ") + v->nick + " (" + ShortId(v->playerId) + ")." +
+                          (p.lastBanWriteFailed && p.lastBanWriteFailed()
+                               ? " (Warning: could not save bans.json -- this session only.)"
+                               : ""));
                 NotifyOthers(p, ctx, "banned", v->nick, reason);
                 Record(p, ctx, v->playerId, v->nick,
                        std::string(byAddress ? "/ban " : "/banid ") + v->playerId + " " +
@@ -207,7 +213,10 @@ Handler UnbanHandler(const Ports& p) {
         const ModResult r = p.unban(ids[0].c_str());
         switch (r) {
             case ModResult::Done:
-                ctx.Reply("Unbanned " + id8 + ".");
+                ctx.Reply(std::string("Unbanned ") + id8 + "." +
+                          (p.lastBanWriteFailed && p.lastBanWriteFailed()
+                               ? " (Warning: could not save bans.json -- this session only.)"
+                               : ""));
                 Record(p, ctx, ids[0], std::string(), "/unban " + ids[0]);
                 break;
             case ModResult::NotBanned: ctx.Reply(id8 + " is not banned."); break;

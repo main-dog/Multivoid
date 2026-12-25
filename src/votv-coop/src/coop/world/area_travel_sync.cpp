@@ -2,6 +2,7 @@
 
 #include "coop/world/area_travel_sync.h"
 
+#include "coop/cheats/item_catalog.h"
 #include "coop/comms/chat_feed.h"
 #include "coop/creatures/ambient_creature_sync.h"
 #include "coop/element/element_deleter.h"
@@ -35,6 +36,7 @@
 #include "ue_wrap/core/types.h"
 #include "ue_wrap/engine/engine.h"
 #include "ue_wrap/engine/save_capture.h"
+#include "ue_wrap/engine/spawn_menu.h"
 #include "ue_wrap/engine/world_identity.h"
 #include "ue_wrap/facts/function_row.h"
 #include "ue_wrap/world/world_singleton.h"
@@ -495,6 +497,8 @@ void HostStartGroupTravel(const std::wstring& targetLevel, const std::wstring& a
     coop::floppy_slot_sync::OnWorldChange();
     coop::ambient_creature_sync::OnWorldChange();
     coop::ambient_fixture_sync::OnWorldChange();
+    coop::cheats::item_catalog::OnWorldChange();
+    ue_wrap::spawn_menu::OnWorldChange();
 
     // Grant every connected client an MV-H34 replay credit so unlimited round-trips never kick.
     for (int slot = 1; slot < N::kMaxPeers; ++slot) {
@@ -786,6 +790,8 @@ bool OnWorldReseeded(N::Session& session, void* newWorld) {
             coop::host_spawn_watcher::OnWorldChange();
             coop::prop_drive_host::OnWorldChange();
             coop::floppy_slot_sync::OnWorldChange();
+            coop::cheats::item_catalog::OnWorldChange();
+            ue_wrap::spawn_menu::OnWorldChange();
             coop::world_ready_answer::FlushDeferredAreaTravel(session);
             return true;
         }

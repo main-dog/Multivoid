@@ -67,11 +67,11 @@ const std::vector<EventInfo>& Events() {
         { "treehouse_4",       D::RunEvent, C::Story, 20, "trigger",L10N_MARK("treehouse build stage 4"),                Risk::Dangerous },
         { "treehouse_5",       D::RunEvent, C::Story, 21, "trigger",L10N_MARK("treehouse build stage 5 (final)"),        Risk::Dangerous },
         { "obelisk",           D::RunEvent, C::Story, 24, "15:40", L10N_MARK("arms the warning obelisk + alarms"),       Risk::Dangerous },
-        { "looker_0-1",        D::RunEvent, C::Story, 27, "20:00", L10N_MARK("forceObjects += looker (sky)"),            Risk::Caution },
-        { "looker_1-1",        D::RunEvent, C::Story, 27, "22:00", L10N_MARK("forceObjects += looker (window)"),         Risk::Caution },
-        { "looker_2-1",        D::RunEvent, C::Story, 28, "00:00", L10N_MARK("forceObjects += looker"),                  Risk::Caution },
-        { "looker_3-1",        D::RunEvent, C::Story, 28, "02:00", L10N_MARK("forceObjects += looker"),                  Risk::Caution },
-        { "looker_4-1",        D::RunEvent, C::Story, 28, "04:00", L10N_MARK("forceObjects += looker"),                  Risk::Caution },
+        { "looker_0-1",        D::RunEvent, C::Story, 27, "20:00", L10N_MARK("forceObjects += looker (sky)"),            Risk::Dangerous },
+        { "looker_1-1",        D::RunEvent, C::Story, 27, "22:00", L10N_MARK("forceObjects += looker (window)"),         Risk::Dangerous },
+        { "looker_2-1",        D::RunEvent, C::Story, 28, "00:00", L10N_MARK("forceObjects += looker"),                  Risk::Dangerous },
+        { "looker_3-1",        D::RunEvent, C::Story, 28, "02:00", L10N_MARK("forceObjects += looker"),                  Risk::Dangerous },
+        { "looker_4-1",        D::RunEvent, C::Story, 28, "04:00", L10N_MARK("forceObjects += looker"),                  Risk::Dangerous },
         { "piramid",           D::RunEvent, C::Story, 30, "18:00", L10N_MARK("arms the piramid structure"),              Risk::Dangerous },
         { "dreambase",         D::RunEvent, C::Story, 30, "18:00", L10N_MARK("spawns the dreambase + pivots"),           Risk::Dangerous },
         { "borgRozital",       D::RunEvent, C::Story, 37, "11:00", L10N_MARK("spawns the rozitBorg mothership"),         Risk::Dangerous },
@@ -95,7 +95,7 @@ const std::vector<EventInfo>& Events() {
         { "ventCrawler",  D::RunEvent,     C::Creature, 4,  "23:27",   L10N_MARK("spawns ventCrawler_C"),               Risk::Caution },
         { "ventKnocker",  D::RunEvent,     C::Creature, 11, "00:38",   L10N_MARK("spawns kocker_C (vent banging)"),      Risk::Caution },
         { "wisps",        D::RunEvent,     C::Creature, 13, "19:17",   L10N_MARK("arms a wisp_C swarm"),                 Risk::Caution },
-        { "tentacleBalls",D::RunEvent,     C::Creature, 32, "18:00",   L10N_MARK("spawns tentacleBallsFollower_C"),      Risk::Caution },
+        { "tentacleBalls",D::RunEvent,     C::Creature, 32, "18:00",   L10N_MARK("spawns tentacleBallsFollower_C"),      Risk::Dangerous },
         { "morningGay",   D::RunEvent,     C::Creature, 36, "10:50",   L10N_MARK("spawns morningUfo_C"),                 Risk::Caution },
         { "fallbody_0",   D::RunEvent,     C::Creature, 39, "23:11",   L10N_MARK("UFO drops a body (ufoDropper_body_C)"), Risk::Caution },
         { "fallbody_1",   D::RunEvent,     C::Creature, 40, "04:18",   L10N_MARK("UFO drops a body (window variant)"),   Risk::Caution },
@@ -121,13 +121,12 @@ const std::vector<EventInfo>& Events() {
 
         // ---- Prop (world prop spawn/remove) ----
         { "picnic",       D::RunEvent,     C::Prop, 7,  "00:44",   L10N_MARK("places the picnic props"),          Risk::Safe },
-        { "destroyPicnic",D::RunEvent,     C::Prop, 9,  "00:00",   L10N_MARK("removes the picnic props"),         Risk::Safe },
+        { "destroyPicnic",D::RunEvent,     C::Prop, 9,  "00:00",   L10N_MARK("removes the picnic props"),         Risk::Dangerous },
         { "enasus",       D::RunEvent,     C::Prop, 14, "08:49",   L10N_MARK("drops sushi + the enasus note"),    Risk::Safe },
         { "enacros",      D::RunEvent,     C::Prop, 19, "08:49",   L10N_MARK("drops a croissant + the enacros note"), Risk::Safe },
         { "salt",         D::RunEvent,     C::Prop, 24, "18:00",   L10N_MARK("spawns saltpile_C (salt heart)"),   Risk::Safe },
-        { "cookier",      D::RunEvent,     C::Prop, 24, "05:30",   L10N_MARK("arms prop_cookiebox_C"),            Risk::Safe },
+        { "cookier",      D::RunEvent,     C::Prop, 24, "05:30",   L10N_MARK("arms prop_cookiebox_C"),            Risk::Dangerous },
         { "arirEgg",      D::RunEvent,     C::Prop, -1, "trigger",  L10N_MARK("arms prop_arirEgg_C"),             Risk::Safe },
-        { "paperGray",    D::RunEvent,     C::Prop, -1, "trigger",  L10N_MARK("arms a paper-gray prop scare"),    Risk::Safe },
         { "cookiebox",    D::SpecialEvent, C::Prop, -1, "rep-gated",L10N_MARK("spawns prop_cookiebox_C (gift)"),  Risk::Safe },
         { "trashPiles",   D::SpecialEvent, C::Prop, -1, "rep-gated",L10N_MARK("trash props at doorways"),         Risk::Safe },
         // arirGraff: the switch has ONLY the 7 per-variant cases (arirGraff_0..6) -- a bare
@@ -148,7 +147,7 @@ const std::vector<EventInfo>& Events() {
 
         // ---- Cosmetic (sky / particle visuals) ----
         { "starRain", D::RunEvent, C::Cosmetic, 1, "00:17", L10N_MARK("shooting-star/meteor emitter (eff_shootingStar_rain)"), Risk::Safe },
-        { "solar",    D::RunEvent, C::Cosmetic, 3, "00:10", L10N_MARK("solar sky/light flash + boom"),            Risk::Safe },
+        { "solar",    D::RunEvent, C::Cosmetic, 3, "00:10", L10N_MARK("solar sky/light flash + boom"),            Risk::Dangerous },
 
         // ---- Sound (audio cue) ----
         { "alienSounds", D::SpecialEvent, C::Sound, -1, "rep-gated", L10N_MARK("noiser_C x3 (alien noises)"),     Risk::Safe },
@@ -158,13 +157,13 @@ const std::vector<EventInfo>& Events() {
         { "falseEnter", D::RunEvent, C::Scare, -1, "trigger", L10N_MARK("per-player false-enter scare"),          Risk::Caution },
         { "mann",       D::RunEvent, C::Scare, -1, "trigger", L10N_MARK("per-player mannequin scare"),            Risk::Caution },
         { "vent",       D::RunEvent, C::Scare, -1, "trigger", L10N_MARK("per-player vent scare"),                 Risk::Caution },
-        { "fakeGrays",  D::RunEvent, C::Scare, -1, "trigger", L10N_MARK("per-player gray hallucination"),         Risk::Caution },
+        { "fakeGrays",  D::RunEvent, C::Scare, -1, "trigger", L10N_MARK("per-player gray hallucination"),         Risk::Dangerous },
 
         // ---- Teleport (relocates the triggering player) ----
         { "earthTp", D::RunEvent, C::Teleport, 26, "11:27", L10N_MARK("teleports the triggering player"),          Risk::Dangerous },
 
         // ---- Physics ----
-        { "agrav", D::RunEvent, C::Physics, 16, "01:00", L10N_MARK("anti-gravity (gated isPhysicalEvents)"),       Risk::Caution },
+        { "agrav", D::RunEvent, C::Physics, 16, "01:00", L10N_MARK("anti-gravity (gated isPhysicalEvents)"),       Risk::Dangerous },
 
         // ---- Dream (sleep subsystem) ----
         { "bedEvent",       D::RunEvent,     C::Dream, -1, "trigger", L10N_MARK("sleep/dream (trigger_bedEvent)"),  Risk::Caution },
@@ -172,7 +171,7 @@ const std::vector<EventInfo>& Events() {
 
         // ---- World (non-prop device / world state) ----
         { "vehtp",      D::RunEvent,     C::World, -1, "trigger",  L10N_MARK("ATV teleport"),                       Risk::Caution },
-        { "crys",       D::RunEvent,     C::World, -1, "trigger",  L10N_MARK("event_crys"),                         Risk::Safe },
+        { "crys",       D::RunEvent,     C::World, -1, "trigger",  L10N_MARK("event_crys"),                         Risk::Dangerous },
         { "console",    D::SpecialEvent, C::World, -1, "rep-gated",L10N_MARK("terminal types commands (event_consoleWrite_C)"), Risk::Caution },
         { "lightswitch",D::SpecialEvent, C::World, -1, "rep-gated",L10N_MARK("lights turn off (event_lightsTurnoffer_C)"), Risk::Caution },
         { "keypadGuess",D::SpecialEvent, C::World, -1, "rep-gated",L10N_MARK("door keypad guessed (event_passwordGuesser_C)"), Risk::Caution },
@@ -186,8 +185,6 @@ const std::vector<EventInfo>& Events() {
         { "spawnRedSky",    D::Ambient, C::Weather, -1, "ambient", L10N_MARK("red-sky ambience (mainGamemode.spawnRedSky)"),  Risk::Caution },
         { "spawnBlackFog",  D::Ambient, C::Weather, -1, "ambient", L10N_MARK("BLACK fog + eyer_C ghosts (mainGamemode)"),     Risk::Caution },
         { "badSun",         D::Ambient, C::Weather, -1, "ambient", L10N_MARK("bad sun (mainGamemode.'Spawn Bad Sun')"),       Risk::Caution },
-        { "flowerSpawner",  D::Ambient, C::Weather, -1, "ambient", L10N_MARK("anomalous flowers (mainGamemode.flowerSpawner)"), Risk::Safe },
-        { "trySpawnInsomniac", D::Ambient, C::Weather, -1, "ambient", L10N_MARK("insomniac spawn attempt (internally gated -- may no-op)"), Risk::Caution },
     };
     return kEvents;
 }
@@ -227,8 +224,6 @@ bool Trigger(const EventInfo& ev) {
             { "spawnRedSky",       { L"mainGamemode_C",  L"spawnRedSky",       -1, nullptr } },
             { "spawnBlackFog",     { L"mainGamemode_C",  L"spawnBlackFog",     -1, nullptr } },
             { "badSun",            { L"mainGamemode_C",  L"Spawn Bad Sun",     -1, nullptr } },
-            { "flowerSpawner",     { L"mainGamemode_C",  L"flowerSpawner",     -1, nullptr } },
-            { "trySpawnInsomniac", { L"mainGamemode_C",  L"trySpawnInsomniac", -1, nullptr } },
         };
         const AmbientVerb* verb = nullptr;
         for (const auto& a : kAmbient) if (name == a.key) { verb = &a.v; break; }

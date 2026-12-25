@@ -603,7 +603,14 @@ void OnChunk(coop::net::Session& s, const coop::net::BlobChunkPayload& p, uint8_
                 key.c_str(), static_cast<unsigned>(senderSlot));
         return;
     }
-    const bool birth = g_awaiting.count(key) != 0;
+    const auto awIt = g_awaiting.find(key);
+    const bool birth = awIt != g_awaiting.end() && NowMs() < awIt->second.deadlineMs;
+    if (birth && awIt->second.senderSlot != senderSlot) {
+        UE_LOGW("prop_save_data: refused foreign intent for awaited key '%ls' (slot %u != owner %u)",
+                key.c_str(), static_cast<unsigned>(senderSlot),
+                static_cast<unsigned>(awIt->second.senderSlot));
+        return;
+    }
     // A class that has a rule about who writes its record judges the sender here (the gate logs its
     // refusals). A record for a prop this host does not index yet is judged where it lands, from the park.
     if (actor && !coop::prop_record_gates::IntentAllows(actor, senderSlot)) return;
@@ -632,6 +639,17 @@ bool ApplyParked(void* actor, const std::wstring& key) {
     // to retry.
     if (DropRowForGates(key, actor)) return false;
     const uint64_t seq = it->second.seq;
+    if (it->second.intent) {
+        const auto awIt = g_awaiting.find(key);
+        if (awIt != g_awaiting.end() && NowMs() < awIt->second.deadlineMs &&
+            awIt->second.senderSlot != it->second.senderSlot) {
+            UE_LOGW("prop_save_data: dropped parked foreign intent for awaited key '%ls' (slot %u != owner %u)",
+                    key.c_str(), static_cast<unsigned>(it->second.senderSlot),
+                    static_cast<unsigned>(awIt->second.senderSlot));
+            UnparkIfSame(key, seq);
+            return false;
+        }
+    }
     const std::vector<uint8_t> data(it->second.data);
     const bool republish = it->second.intent && g_awaiting.count(key) == 0;
     if (!TryApply(actor, key, data)) return false;
@@ -710,6 +728,19 @@ void Drive() {
             // failing rows pay a dispatch each, every frame, forever.
             --g_applyBudget;
             const uint64_t seq = it->second.seq;
+            if (it->second.intent) {
+                const auto awIt = g_awaiting.find(key);
+                if (awIt != g_awaiting.end() && NowMs() < awIt->second.deadlineMs &&
+                    awIt->second.senderSlot != it->second.senderSlot) {
+                    UE_LOGW("prop_save_data: dropped parked foreign intent for awaited key '%ls' (slot %u != owner %u)",
+                            key.c_str(), static_cast<unsigned>(it->second.senderSlot),
+                            static_cast<unsigned>(awIt->second.senderSlot));
+                    UnparkIfSame(key, seq);
+                    g_parkCursor = key;
+                    it = g_parked.upper_bound(key);
+                    continue;
+                }
+            }
             const std::vector<uint8_t> data(it->second.data);
             const bool republish = it->second.intent && g_awaiting.count(key) == 0;
             if (TryApply(actor, key, data)) {

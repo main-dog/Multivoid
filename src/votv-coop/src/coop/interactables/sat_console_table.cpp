@@ -34,6 +34,11 @@ const wchar_t* const kHostDebugRows[] = {
 // the llama's soul, the madness) or need something to spawn from (the ejected disc).
 const wchar_t* const kSpawnEveryCall[] = {L"sauce.get", L"gooseworx.rufus", L"gooseworx.thiccfus"};
 
+// Destructive or world-wide debug rows reserved for the host alone.
+const wchar_t* const kHostOnlyDebugRows[] = {
+    L"del.wg", L"del.murderfur", L"respawn_sack", L"ligh_env", L"ligh_exp",
+};
+
 bool EqualsNoCase(const std::wstring& a, const wchar_t* b) {
     size_t i = 0;
     for (; i < a.size() && b[i]; ++i)
@@ -71,6 +76,13 @@ bool SpawnsEveryCall(const std::wstring& line) {
     std::wstring command, arg;
     Split(line, command, arg);
     return Listed(command, kSpawnEveryCall);
+}
+
+bool GuestAllowed(const std::wstring& line) {
+    std::wstring command, arg;
+    Split(line, command, arg);
+    if (EqualsNoCase(command, L"debug") && Listed(arg, kHostOnlyDebugRows)) return false;
+    return true;
 }
 
 }  // namespace coop::sat_console_table

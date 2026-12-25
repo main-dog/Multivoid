@@ -10,6 +10,7 @@
 #include "coop/net/fake_link_steps.h"  // NoteOrigin: the joiner's `wr` origin
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
+#include "coop/cheats/item_catalog.h"
 #include "coop/creatures/ambient_creature_sync.h"
 #include "coop/creatures/npc_adoption.h"
 #include "coop/creatures/npc_mirror.h"  // PruneOldWorldClientMirrors
@@ -32,6 +33,7 @@
 
 #include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/log.h"
+#include "ue_wrap/engine/spawn_menu.h"
 #include "ue_wrap/engine/world_identity.h"
 
 #include <atomic>
@@ -210,6 +212,8 @@ const char* TickWorldReadyAnnounce(coop::net::Session& session, void* localNow, 
                 coop::ambient_creature_sync::OnWorldChange();
                 coop::ambient_fixture_sync::OnWorldChange();
                 coop::prop_drop_intent::OnWorldChange();
+                coop::cheats::item_catalog::OnWorldChange();
+                ue_wrap::spawn_menu::OnWorldChange(localNow);
                 coop::element::ElementDeleter::Get().Flush();
             }
             if (session.SendReliableToSlot(0, coop::net::ReliableKind::ClientWorldReady,

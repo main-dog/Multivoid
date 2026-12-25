@@ -383,6 +383,15 @@ void HostOnBlob(uint8_t slot, const std::vector<uint8_t>& blob) {
         }
         return;
     }
+    if (!T::GuestAllowed(line)) {
+        if (!g_saidRefused[slot]) {
+            g_saidRefused[slot] = true;
+            UE_LOGW("sat_console: HOST refused host-only debug command '%ls' from slot %u",
+                    Printable(line).c_str(), static_cast<unsigned>(slot));
+        }
+        AnswerRefused(slot, line, kErrLine);
+        return;
+    }
     const std::string& guid = coop::player_handshake::GuidForSlot(slot);
     Terminal* t = guid.empty() ? nullptr : TerminalFor(slot, guid);
     if (!t) {

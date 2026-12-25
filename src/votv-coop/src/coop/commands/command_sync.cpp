@@ -166,6 +166,7 @@ coop::commands::moderation::Ports RealModerationPorts() {
     p.recordNick = &RecordNick;
     p.notify = &ReplyTo;
     p.log = &LogAction;
+    p.lastBanWriteFailed = &coop::ban_list::LastWriteFailed;
     return p;
 }
 

@@ -74,6 +74,9 @@ void Load(const std::wstring& serverDir);
 // Any thread: the file is not being written this session (see Load). The admin panel's reader.
 bool IsReadOnly();
 
+// Any thread: true when the most recent Add/Remove failed to persist to disk (or was read-only).
+bool LastWriteFailed();
+
 // Net thread, at the identity proof: is this player id, or this address, banned? `address` is the
 // connection's own address (empty on a relayed path or when GNS has none); it is matched only when
 // IsBannableAddress. On a match the ban's stored reason is copied into `reasonOut` (may be null,
@@ -84,12 +87,14 @@ bool IsBanned(std::string_view playerId, std::string_view address, char* reasonO
 // stored only when IsBannableAddress, else as "". `nick` and `reason` are the admin's reference.
 // Adding an id already banned refreshes its record. False, changing nothing, for an id that is
 // not 32 lower-case hex; true otherwise (a read-only store or a failed write still bans in
-// memory).
-bool Add(const char* playerId, const char* nick, const char* address, const char* reason);
+// memory). If `persistedOut` is non-null, it receives whether the file write succeeded.
+bool Add(const char* playerId, const char* nick, const char* address, const char* reason,
+         bool* persistedOut = nullptr);
 
 // Unban a player id (removes from the set AND rewrites the file). True when it removed one; false
-// for an id that was not banned, changing nothing. Any thread (internal mutexes).
-bool Remove(const char* playerId);
+// for an id that was not banned, changing nothing. Any thread (internal mutexes). If `persistedOut`
+// is non-null, it receives whether the file write succeeded.
+bool Remove(const char* playerId, bool* persistedOut = nullptr);
 
 // The ids that start with `hexPrefix` (compared lower-case), in no particular order; an empty
 // prefix matches every id. Any thread (the set mutex).

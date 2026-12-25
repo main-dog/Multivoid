@@ -17,10 +17,11 @@ enum class Result : unsigned char {
     UnknownItem,  // the game lists no such prop, or its class does not load
     NoPlace,      // the body to place them by has no place yet (no such player, no pose, no world)
     Failed,       // the class loaded and the spawns came to nothing
+    Refused,      // refused by policy (e.g. explosive item requested by a non-host player)
 };
 
 // Spawn `count` props named `name` beside the player in `slot` (0 = the host's own body): when `inFront`, 2 m ahead
 // of where that player looks, else at the player. `spawned` gets how many came into the world. Game thread.
-Result Spawn(std::string_view name, int count, int slot, bool inFront, int* spawned);
+Result Spawn(std::string_view name, int count, int slot, bool inFront, int* spawned, bool blockExplosives = false);
 
 }  // namespace coop::cheats::item_spawn

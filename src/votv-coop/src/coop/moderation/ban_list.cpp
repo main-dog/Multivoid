@@ -28,6 +28,7 @@ namespace {
 std::mutex g_writeMutex;
 std::wstring g_serverDir;              // guarded by g_writeMutex
 std::atomic<bool> g_readOnly{false};   // written under g_writeMutex
+std::atomic<bool> g_lastWriteFailed{false};
 
 std::mutex g_setMutex;
 std::vector<Entry> g_set;              // guarded by g_setMutex
@@ -83,19 +84,28 @@ bool ReadString(const nlohmann::json& rec, const char* key, std::string* out) {
 // Write the whole set to bans.json. Caller holds g_writeMutex and NOT g_setMutex: the set was
 // copied under it and released, so the copy order is the write order and admission never waits on
 // the disk. Memory-only (no folder) and read-only stores write nothing.
-void WriteFile(const std::vector<Entry>& copy) {
+bool WriteFile(const std::vector<Entry>& copy) {
     if (g_readOnly.load(std::memory_order_acquire)) {
         UE_LOGW("ban_list: the file is read-only this session -- this change holds until the host stops");
-        return;
+        g_lastWriteFailed.store(true, std::memory_order_release);
+        return false;
     }
-    if (g_serverDir.empty()) return;
+    if (g_serverDir.empty()) {
+        g_lastWriteFailed.store(true, std::memory_order_release);
+        return false;
+    }
     const fs::path path = fs::path(g_serverDir) / L"bans.json";
     const std::string text = SerializeBans(copy);
     const atomic_file::Result r =
         atomic_file::Write(path, text, atomic_file::Mode::Replace, atomic_file::Sync::ToDisk);
-    if (!r.ok())
+    if (!r.ok()) {
         UE_LOGE("ban_list: could not write %ls (%s) -- the ban holds for this session only",
                 path.c_str(), atomic_file::Describe(r).c_str());
+        g_lastWriteFailed.store(true, std::memory_order_release);
+        return false;
+    }
+    g_lastWriteFailed.store(false, std::memory_order_release);
+    return true;
 }
 
 }  // namespace
@@ -199,6 +209,7 @@ void Load(const std::wstring& serverDir) {
     std::lock_guard<std::mutex> w(g_writeMutex);
     g_serverDir = serverDir;
     g_readOnly.store(false, std::memory_order_release);
+    g_lastWriteFailed.store(false, std::memory_order_release);
 
     coop::legacy_note::Once(coop::legacy_note::LegacyFile::BanList, L"multivoid-banlist.txt");
 
@@ -247,6 +258,7 @@ void Load(const std::wstring& serverDir) {
 }
 
 bool IsReadOnly() { return g_readOnly.load(std::memory_order_acquire); }
+bool LastWriteFailed() { return g_lastWriteFailed.load(std::memory_order_acquire); }
 
 bool IsBanned(std::string_view playerId, std::string_view address, char* reasonOut, int reasonLen) {
     if (reasonOut && reasonLen > 0) reasonOut[0] = '\0';
@@ -268,7 +280,9 @@ bool IsBanned(std::string_view playerId, std::string_view address, char* reasonO
     return true;
 }
 
-bool Add(const char* playerId, const char* nick, const char* address, const char* reason) {
+bool Add(const char* playerId, const char* nick, const char* address, const char* reason,
+         bool* persistedOut) {
+    if (persistedOut) *persistedOut = false;
     if (!playerId || !IsLowerHex32(playerId)) {
         UE_LOGW("ban_list: refused a ban for a malformed id");
         return false;
@@ -289,11 +303,13 @@ bool Add(const char* playerId, const char* nick, const char* address, const char
         g_index = BuildAddressIndex(g_set);
         copy = g_set;
     }
-    WriteFile(copy);
+    const bool ok = WriteFile(copy);
+    if (persistedOut) *persistedOut = ok;
     return true;
 }
 
-bool Remove(const char* playerId) {
+bool Remove(const char* playerId, bool* persistedOut) {
+    if (persistedOut) *persistedOut = false;
     if (!playerId || !playerId[0]) return false;
     std::lock_guard<std::mutex> w(g_writeMutex);
     std::vector<Entry> copy;
@@ -313,7 +329,8 @@ bool Remove(const char* playerId) {
     }
     if (!removed) return false;
     UE_LOGI("ban_list: unbanned %.8s... -- %zu remain", playerId, remaining);
-    WriteFile(copy);
+    const bool ok = WriteFile(copy);
+    if (persistedOut) *persistedOut = ok;
     return true;
 }
 

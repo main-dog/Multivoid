@@ -47,6 +47,8 @@ struct Ports {
     void (*notify)(const Caller& to, std::string_view line) = nullptr;
     // Records an admin action the verb carried out; null records nothing.
     void (*log)(const coop::permissions::Action& action) = nullptr;
+    // True when the last ban-list add/remove could not persist to bans.json; null assumes saved.
+    bool (*lastBanWriteFailed)() = nullptr;
 };
 
 // Registers /kick, /ban, /banid, /unban, /tphere, /cremate into `reg`, in that order. False (and the

@@ -2,6 +2,7 @@
 
 #include "coop/cheats/item_spawn.h"
 
+#include "coop/cheats/cheat_policy.h"
 #include "coop/cheats/item_catalog.h"
 #include "coop/player/players_registry.h"
 #include "coop/player/remote_player.h"
@@ -56,11 +57,21 @@ bool BodyOf(int slot, ue_wrap::FVector& at, float& fx, float& fy) {
 
 }  // namespace
 
-Result Spawn(std::string_view name, int count, int slot, bool inFront, int* spawned) {
+Result Spawn(std::string_view name, int count, int slot, bool inFront, int* spawned, bool blockExplosives) {
     UE_ASSERT_GAME_THREAD("item_spawn::Spawn");
     if (spawned) *spawned = 0;
     std::wstring canonical;
     if (!coop::cheats::item_catalog::Resolve(name, canonical)) return Result::UnknownItem;
+    if (blockExplosives) {
+        std::string narrowCanonical;
+        narrowCanonical.reserve(canonical.size());
+        for (wchar_t c : canonical) narrowCanonical.push_back(static_cast<char>(c & 0x7F));
+        if (coop::cheats::policy::IsExplosiveItemName(narrowCanonical)) {
+            UE_LOGW("cheats: refused explosive item '%s' for non-host slot %d (RAW-036)",
+                    narrowCanonical.c_str(), slot);
+            return Result::Refused;
+        }
+    }
     const std::wstring path = L"/Game/objects/prop_" + canonical + L".prop_" + canonical + L"_C";
     // An item with a class of its own is spawned as that class. The rest of the game's list (food, a row of the
     // generic prop, a row that names another class) is spawned by the gamemode's own verb, which reads the row.

@@ -95,4 +95,14 @@ bool Resolve(std::string_view typed, std::wstring& canonical) {
     return true;
 }
 
+void OnWorldChange() {
+    g_settled.store(false, std::memory_order_release);
+    g_lastAskMs.store(0, std::memory_order_relaxed);
+    g_byLower.clear();
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_names.reset();
+    }
+}
+
 }  // namespace coop::cheats::item_catalog

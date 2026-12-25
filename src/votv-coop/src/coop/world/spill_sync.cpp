@@ -3,6 +3,8 @@
 #include "coop/world/spill_sync.h"
 
 #include "coop/interactables/grime_sync.h"
+#include "coop/net/intent_bucket.h"
+#include "coop/net/net_clock.h"
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
 #include "coop/net/wire_key_util.h"
@@ -12,6 +14,7 @@
 #include "coop/props/prop_sound.h"
 #include "coop/props/remote_prop.h"
 #include "coop/session/net_pump.h"
+#include "coop/world/spill_policy.h"
 
 #include "ue_wrap/actors/grime_spill.h"
 #include "ue_wrap/core/cached_obj_ref.h"
@@ -45,8 +48,9 @@ constexpr float kReachCm = 1500.f;       // a client's spill from its body: a cu
 constexpr float kSameSpotCm = 0.001f;    // a decal of the class this near is the one a state names: a copy, and the save's
                                          // own, lie at the host's floats, and a bottle's pours land a millimetre apart
 constexpr size_t kCap = 64;
-constexpr size_t kMaxSpills = 512;       // the host's spills kept for a joiner
-constexpr float kGone = -1.f;            // a payload's process: the spill was wiped away (state) or taken (intent)
+constexpr float kGone = coop::spill_policy::kGoneProcess;  // a payload's process: wiped away (state) or taken (intent)
+constexpr coop::net::IntentBudget kSpillIntentBudget{8.0f, 2.0f};
+constexpr coop::net::IntentBudget kPourIntentBudget{6.0f, 3.0f};
 
 std::atomic<coop::net::Session*> g_session{nullptr};
 std::atomic<bool> g_live{false}, g_host{false};
@@ -101,6 +105,15 @@ std::vector<Payload> g_inbox, g_outbox;
 
 uint32_t g_sent = 0, g_made = 0, g_refused = 0, g_removed = 0;
 std::atomic<uint32_t> g_splashes{0}, g_poursHeard{0}, g_poursSent{0};
+coop::net::IntentBucket g_spillBuckets[coop::net::kMaxPeers];
+coop::net::IntentBucket g_pourBuckets[coop::net::kMaxPeers];
+uint64_t g_refuseLogCount[coop::net::kMaxPeers] = {};
+
+bool ShouldLogRefusal(int slot) {
+    if (slot < 0 || slot >= static_cast<int>(coop::net::kMaxPeers)) return false;
+    const uint64_t n = ++g_refuseLogCount[slot];
+    return (n & (n - 1u)) == 0u;
+}
 
 // A host is live while its session runs, with or without a client: the spills it records are its world's, and a
 // client that joins later is sent them (measured: a spill made while the only client was away never reached it).
@@ -119,11 +132,8 @@ bool Finite3(const float* v, float bound) {
 
 bool Valid(const Payload& p) {
     if (!Finite3(p.loc, coop::net::kMaxCoord) || !Finite3(p.rot, 1000.f) || !Finite3(p.decalRot, 1000.f) ||
-        !Finite3(p.scale, 20.f) || !std::isfinite(p.process) || (p.process < 0.f && p.process != kGone) ||
-        p.process > 10000.f)
+        !coop::spill_policy::ScaleInBounds(p.scale) || !coop::spill_policy::ProcessInBounds(p.process))
         return false;
-    for (float s : p.scale)
-        if (s < 0.01f) return false;
     return p.cls.len > 0 && p.cls.len < sizeof(p.cls.data) && p.splash <= 1;
 }
 
@@ -231,8 +241,11 @@ void* Body(int slot) {
 
 void Broadcast(coop::net::Session& s, void* decal, const Payload& p) {
     // The record first: it is the host's world, replayed to every joiner; the send is only its delivery to the
-    // clients connected now, and with none connected it fails.
-    if (g_spills.size() >= kMaxSpills) g_spills.erase(g_spills.begin());
+    // clients connected now, and with none connected it fails. Separate caps ensure client marks never evict
+    // the host's own world marks.
+    const size_t evict = coop::spill_policy::PickEvictionIndex(
+        g_spills.size(), p.origin, [](size_t i) { return g_spills[i].p.origin; });
+    if (evict < g_spills.size()) g_spills.erase(g_spills.begin() + static_cast<std::ptrdiff_t>(evict));
     Sent row;
     row.decal.Set(decal);
     row.p = p;
@@ -311,9 +324,12 @@ void HostTick(coop::net::Session& s) {
             }
             continue;
         }
-        if (dx * dx + dy * dy + dz * dz > kReachCm * kReachCm || !GS::IsDecalClass(ue_wrap::object_index::ClassByName(sp.className.c_str()))) {
+        if (dx * dx + dy * dy + dz * dz > kReachCm * kReachCm ||
+            !coop::spill_policy::IsAllowedSpillClass(sp.className) ||
+            !GS::IsDecalClass(ue_wrap::object_index::ClassByName(sp.className.c_str()))) {
             ++g_refused;
-            UE_LOGW("spill: slot %d's %ls refused (class or reach)", in.slot, sp.className.c_str());
+            if (ShouldLogRefusal(in.slot))
+                UE_LOGW("spill: slot %d's %ls refused (class or reach)", in.slot, sp.className.c_str());
             continue;
         }
         void* d = GS::SpawnSpill(sp);
@@ -425,6 +441,9 @@ void Reset() {
     g_intents.clear();
     g_inbox.clear();
     g_outbox.clear();
+    for (auto& b : g_spillBuckets) b.Reset();
+    for (auto& b : g_pourBuckets) b.Reset();
+    for (auto& c : g_refuseLogCount) c = 0;
 }
 
 }  // namespace
@@ -456,11 +475,31 @@ void Tick() {
 }
 
 void OnState(const coop::net::SpillPayload& p) {
-    if (Valid(p) && g_inbox.size() < kMaxSpills) g_inbox.push_back(p);
+    if (Valid(p) && g_inbox.size() < coop::spill_policy::kMaxWorldMarks + coop::spill_policy::kMaxClientMarks)
+        g_inbox.push_back(p);
 }
 
 void OnIntent(int senderSlot, const coop::net::SpillPayload& p) {
-    if (senderSlot <= 0 || senderSlot >= static_cast<int>(coop::net::kMaxPeers) || !Valid(p) || g_intents.size() >= kCap) return;
+    if (senderSlot <= 0 || senderSlot >= static_cast<int>(coop::net::kMaxPeers)) return;
+    if (!g_spillBuckets[senderSlot].Take(kSpillIntentBudget, coop::net::NowMs())) {
+        ++g_refused;
+        if (ShouldLogRefusal(senderSlot))
+            UE_LOGW("spill: slot %d intent rate-limited", senderSlot);
+        return;
+    }
+    if (!Valid(p) || g_intents.size() >= kCap) {
+        ++g_refused;
+        return;
+    }
+    size_t pendingForSlot = 0;
+    for (const Intent& in : g_intents)
+        if (in.slot == senderSlot) ++pendingForSlot;
+    if (pendingForSlot >= coop::spill_policy::kMaxPendingPerSlot) {
+        ++g_refused;
+        if (ShouldLogRefusal(senderSlot))
+            UE_LOGW("spill: slot %d intent queue full (%zu)", senderSlot, pendingForSlot);
+        return;
+    }
     g_intents.push_back({senderSlot, p});
 }
 
@@ -504,9 +543,24 @@ void OnPour(const coop::net::SpillPourPayload& p) {
 }
 
 void OnPourIntent(int senderSlot, const coop::net::SpillPourPayload& p) {
-    if (senderSlot <= 0 || senderSlot >= static_cast<int>(coop::net::kMaxPeers) || p.cue != 1 ||
-        !Finite3(p.loc, coop::net::kMaxCoord) || g_pourIntents.size() >= kCap)
+    if (senderSlot <= 0 || senderSlot >= static_cast<int>(coop::net::kMaxPeers)) return;
+    if (!g_pourBuckets[senderSlot].Take(kPourIntentBudget, coop::net::NowMs())) {
+        ++g_refused;
+        if (ShouldLogRefusal(senderSlot))
+            UE_LOGW("spill: slot %d pour intent rate-limited", senderSlot);
         return;
+    }
+    if (p.cue != 1 || !Finite3(p.loc, coop::net::kMaxCoord) || g_pourIntents.size() >= kCap)
+        return;
+    size_t pendingForSlot = 0;
+    for (const auto& queued : g_pourIntents)
+        if (queued.origin == static_cast<uint8_t>(senderSlot)) ++pendingForSlot;
+    if (pendingForSlot >= coop::spill_policy::kMaxPendingPerSlot) {
+        ++g_refused;
+        if (ShouldLogRefusal(senderSlot))
+            UE_LOGW("spill: slot %d pour queue full (%zu)", senderSlot, pendingForSlot);
+        return;
+    }
     coop::RemotePlayer* rp = coop::players::Registry::Get().Puppet(static_cast<uint8_t>(senderSlot));
     void* body = rp && rp->valid() ? rp->GetActor() : nullptr;
     ue_wrap::FVector by{};

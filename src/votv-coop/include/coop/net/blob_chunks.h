@@ -98,6 +98,7 @@ public:
     void ClearSlot(uint8_t senderSlot);
 
 private:
+    bool ShouldLogRefusal(uint8_t senderSlot);
     struct Assembly {
         uint8_t expectChunks = 0, gotChunks = 0;
         bool deflated = false;
@@ -105,6 +106,7 @@ private:
         std::chrono::steady_clock::time_point started{};
     };
     std::map<std::pair<uint8_t, uint32_t>, Assembly> map_;
+    std::map<uint8_t, uint64_t> refusalLogs_;
 };
 
 }  // namespace coop::blob_chunks
