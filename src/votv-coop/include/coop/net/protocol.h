@@ -4499,9 +4499,10 @@ struct RackStateHead {
     uint32_t rackEid;  // 4
     uint8_t  op;       // 1 -- 0=set{idx,row} 1=take{idx} 2=deny{idx, orig op in _pad0}
                        //      3=canonical{16 x (u8 has + row)}
+                       //      4=request, 5=pickup, 2 denying 4: u64 rowHash, u32 request, u32 drive
     uint8_t  idx;      // 1
     uint8_t  _pad0;    // 1 -- op 2: the denied ORIGINAL op
-    uint8_t  _pad1;    // 1
+    uint8_t  _pad1;    // 1 -- op 3: 0x54 if the host accepts op 4, otherwise zero
 };
 static_assert(sizeof(RackStateHead) == 8, "RackStateHead must be 8 bytes");
 

@@ -1,15 +1,14 @@
 // coop/interactables/drive_rack_sync.h -- the drive-rack lane, extracted from drive_sync.cpp.
 // RackState is prop_driveRack's 16-row storage: index ops go peer to host and are
 // host-terminal, the host broadcasts a canonical full array and re-applies gen() by
-// reflection, and a raced op is denied and refunded. The take-race axis -- the deny ring, the
-// taken ring, the TTL and the consume -- lives WHOLE in this module.
+// reflection. New peers request a host-owned drive before picking it up (#210).
+// The older optimistic take and its deny ring remain for unmodified b294 peers.
 // The rack's rows are this lane's alone: the save-record lane is told the class is owned elsewhere,
 // so a rack born with rows reaches the clients at the host's first sight of it, a canonical to every peer.
 //
-// Owner-API contract, a strictly ONE-WAY dependency (drive_sync and drive_payload_sync include
-// this; this includes neither):
+// Integration:
 //   - drive_sync keeps ALL the verb watches, because putDriveIn is a shared slot-and-rack
-//     context; its callback forwards rack marks through MarkDirtyFromVerb().
+//     context; its callback forwards rack marks and the client's getDrive request.
 //   - drive_payload_sync's apply of a client's row asks TryConsumeDenyReap() for the reap
 //     VERDICT, while the reap ACTION -- destroy and skip-apply -- stays there.
 // Game thread throughout.
@@ -42,6 +41,17 @@ void QueueConnectBroadcastForSlot(int peerSlot);
 // The verb-watch forward from drive_sync's OnVerbEntry (putDriveIn rack-ctx
 // + getDrive). Relaxed atomic store only -- capture-safe mid-verb.
 void MarkDirtyFromVerb();
+
+// True when a client press is handled by the host. Do not run the spawning
+// Blueprint on that client, even for repeated presses while a request is pending.
+bool RequestTake(void* rack, void* component);
+void OnPeerLeft(uint8_t slot);
+
+// Host game thread, after the pickup was committed but before the live actor is destroyed.
+void BeforePickupDestroy(uint32_t eid, void* actor);
+void AfterPickupDestroy(uint32_t eid);
+// Restore a client placement before its first tick, even before it has an eid.
+void OnHostPlacement(void* actor);
 
 // The take-race reap VERDICT (drive_payload_sync's apply of a client's row, host side): if a
 // deny record matches {senderSlot, rowHash} and is within TTL, consume it

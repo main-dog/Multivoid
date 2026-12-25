@@ -66,6 +66,7 @@ struct Pending {
 // that shows nothing, or when the send failed: the record then stays closed and the line "The host could not be asked;
 // try again." shows. Ids skip 0. Game thread.
 bool Ask(const Pending& filled, coop::net::PropActFamily family);
+bool HasPendingRequest();  // game thread, shares the single pickup record
 
 namespace dev {   // called only from src/coop/dev/ (the act drills); compiled always, inert unless called
 struct LastReply { uint16_t id = 0; uint8_t granted = 0, reason = 0; uint32_t count = 0; };

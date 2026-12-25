@@ -588,6 +588,8 @@ const char* ReplyActionName(ReplyAction a) {
 
 }  // namespace internal
 
+bool HasPendingRequest() { return g_rec.open; }
+
 bool Ask(const Pending& filled, PropActFamily family) {
     UE_ASSERT_GAME_THREAD("prop_act_request::Ask");
     // A second press while one is pending is the player's double press: cancelled with nothing sent and no line.

@@ -9,7 +9,6 @@
 #include "coop/interactables/signal_wire.h"
 #include "coop/net/blob_chunks.h"
 #include "coop/net/session.h"
-#include "coop/props/prop_lifecycle.h"           // DestroyLocalProp (the deny-ghost teardown)
 #include "coop/props/prop_save_data.h"           // DeclareClassOwnedElsewhere
 
 #include "ue_wrap/core/cached_obj_ref.h"
@@ -210,7 +209,8 @@ void SendOwn(coop::net::Session* s, uint32_t eid, void* actor) {
     if (!DC::ReadDriveRow(actor, row)) return;
     const std::vector<uint8_t> bytes = Bytes(row);
     const uint64_t h = coop::blob_chunks::Fnv64(bytes);
-    if (IsClassDefault(actor, h)) return;  // a class-default drive has nothing the host lacks
+    // Even a blank drive needs its one ownership acknowledgement. Older
+    // hosts correlate a denied take with this message.
     if (!SendBytes(s, eid, bytes, 0)) {
         UE_LOGW("drive_payload_sync: CLIENT own drive eid=%u's row was not sent (the session refused it)", eid);
         return;
@@ -268,6 +268,7 @@ struct TakenRowRec {
     uint64_t rowHash = 0;
     uint32_t eid = 0;
     Clock::time_point at{};
+    ue_wrap::CachedObjRef actor;
 };
 TakenRowRec g_takenRows[16];
 int g_takenRowsNext = 0;
@@ -284,12 +285,6 @@ void SayRefusal(uint8_t slot, uint32_t eid, const char* why) {
 // HOST: a client's row, taken once from the client that brought the drive while the host's copy is still at the class
 // default. Any other is answered with the host's own row, to that client alone. True when taken.
 bool HostTakeClientRow(coop::net::Session* s, uint32_t eid, void* actor, const SD::Row& row, uint8_t senderSlot) {
-    // A denied rack take's ghost names itself by its row: the one the winning take removed.
-    if (coop::drive_rack_sync::TryConsumeDenyReap(senderSlot, Hash(row))) {
-        coop::prop_lifecycle::DestroyLocalProp(actor, /*deferred*/true);
-        UE_LOGW("drive_payload_sync: reaped the denied rack-take ghost eid=%u from slot %u", eid, senderSlot);
-        return false;
-    }
     const char* why = nullptr;
     auto author = g_brought.find(eid);
     SD::Row mine;
@@ -302,6 +297,16 @@ bool HostTakeClientRow(coop::net::Session* s, uint32_t eid, void* actor, const S
         SendBytes(s, eid, Bytes(mine), senderSlot);
         ++g_counts.refused;
         SayRefusal(senderSlot, eid, why);
+        return false;
+    }
+    // Only a validated author can consume a legacy denial. Use normal
+    // destruction so the destroy observer also removes the other mirrors.
+    if (coop::drive_rack_sync::TryConsumeDenyReap(senderSlot, Hash(row))) {
+        g_brought.erase(eid);
+        if (!ue_wrap::engine::DestroyActor(actor))
+            UE_LOGE("drive_payload_sync: failed to destroy denied drive eid=%u", eid);
+        else
+            UE_LOGI("drive_payload_sync: denied drive eid=%u from slot %u removed (deny first)", eid, senderSlot);
         return false;
     }
     {
@@ -321,7 +326,8 @@ bool HostTakeClientRow(coop::net::Session* s, uint32_t eid, void* actor, const S
     // Every other client gets it; its author holds it already (MTA sends an accepted change to all but its source,
     // CGame.cpp:2761-2768).
     HostSendIfChanged(s, eid, actor, /*exceptSlot*/ senderSlot);
-    g_takenRows[g_takenRowsNext] = TakenRowRec{senderSlot, Hash(row), eid, Clock::now()};
+    g_takenRows[g_takenRowsNext] = TakenRowRec{senderSlot, Hash(row), eid, Clock::now(), {}};
+    g_takenRows[g_takenRowsNext].actor.Set(actor);
     g_takenRowsNext = (g_takenRowsNext + 1) % 16;
     ++g_counts.accepted;
     UE_LOGI("drive_payload_sync: HOST took slot %u's row for the drive it brought, eid=%u ('%ls', size %.0f)", senderSlot,
@@ -547,6 +553,7 @@ void OnBound(uint32_t eid, void* actor, int senderSlot) {
 void OnPeerLeft(uint8_t slot) {
     if (slot >= coop::net::kMaxPeers) return;
     g_asm.ClearSlot(slot);
+    for (auto& t : g_takenRows) if (t.slot == slot) t = TakenRowRec{};
     for (auto it = g_brought.begin(); it != g_brought.end();)
         it = it->second.slot == slot ? g_brought.erase(it) : std::next(it);
     for (auto it = g_broughtPending.begin(); it != g_broughtPending.end();)
@@ -557,13 +564,17 @@ void OnPeerLeft(uint8_t slot) {
 bool ReapTakenRow(uint8_t slot, uint64_t rowHash) {
     if (!rowHash) return false;
     const auto now = Clock::now();
-    for (TakenRowRec& t : g_takenRows) {
+    for (int i = 1; i <= 16; ++i) {
+        auto& t = g_takenRows[(g_takenRowsNext + 16 - i) % 16];
         if (t.slot != slot || t.rowHash != rowHash || now - t.at > kTakenRowTtl) continue;
         const uint32_t eid = t.eid;
-        t = TakenRowRec{};
         void* actor = LivePropActor(eid);
-        if (!actor) return false;
-        ue_wrap::engine::DestroyActor(actor);
+        SD::Row current;
+        const bool same = actor && t.actor.Is(actor) && DC::IsDriveClass(R::ClassOf(actor)) &&
+            DC::ReadDriveRow(actor, current) && Hash(current) == rowHash;
+        t = TakenRowRec{};
+        if (!same) continue;
+        if (!ue_wrap::engine::DestroyActor(actor)) return false;
         UE_LOGW("drive_payload_sync: reaped the denied rack-take ghost eid=%u from slot %u (its row came before the deny)",
                 eid, static_cast<unsigned>(slot));
         return true;

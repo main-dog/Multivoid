@@ -7,20 +7,30 @@
 #include "coop/interactables/drive_rack_sync.h"
 
 #include "coop/element/bind_wait.h"
+#include "coop/element/intent_authority.h"
 #include "coop/element/registry.h"
 #include "coop/interactables/desk_snd_fx.h"   // ScopedWireApply (the shared desk wire guard)
 #include "coop/interactables/drive_payload_sync.h"  // ReapTakenRow (#210)
 #include "coop/interactables/signal_wire.h"
 #include "coop/net/blob_chunks.h"
 #include "coop/net/session.h"
+#include "coop/player/players_registry.h"
+#include "coop/player/remote_player.h"
+#include "coop/props/prop_hold.h"
+#include "coop/props/prop_act_request.h"
+#include "coop/props/prop_drive_host.h"
+#include "coop/props/prop_drive_stream.h"
 #include "coop/props/prop_save_data.h"        // DeclareClassOwnedElsewhere (the rack's rows are this lane's)
 
-#include "ue_wrap/actors/prop.h"              // GetActorSaveKeyString (#192)
+#include "ue_wrap/actors/prop.h"
 #include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/desk/drive_chain.h"
 #include "ue_wrap/engine/engine.h"            // SpawnActor + TryGetActorLocation (set-deny refund)
+#include "ue_wrap/engine/engine_mainplayer.h"
+#include "ue_wrap/engine/engine_attach.h"
+#include "ue_wrap/engine/world_identity.h"
 
 #include <atomic>
 #include <chrono>
@@ -57,6 +67,7 @@ std::map<uint32_t, std::wstring> g_rackKey;
 struct GoneRack {
     std::vector<uint8_t> blob;
     Clock::time_point at{};
+    ue_wrap::CachedObjRef retry;
 };
 std::map<std::wstring, GoneRack> g_goneRacks;
 constexpr size_t kMaxGoneRacks = 64;
@@ -64,19 +75,43 @@ std::set<uint32_t> g_wrongClassSaid;  // eids a canonical named that are no rack
 
 bool g_primed = false;
 bool g_wasConnected = false;
+uint32_t g_worldGeneration = 0;
 
 // ---- wire plumbing ----
 uint32_t g_nextSeq = 1;
 coop::blob_chunks::Assembler g_rackAsm;
 
-// ---- rack take deny records, correlated by CONTENT ----
+// An op 3 canonical advertises the optional take handshake in a previously
+// zero byte. Old readers ignore it. Never send op 4 to a host without it.
+constexpr uint8_t kHostTake = 0x54;
+constexpr uint8_t kRequest = 4, kPickup = 5;
+struct TakeMessage {
+    coop::net::RackStateHead head{};
+    uint64_t rowHash = 0;
+    uint32_t request = 0;
+    uint32_t drive = 0;
+};
+static_assert(sizeof(TakeMessage) == 24);
+struct Delivery {
+    TakeMessage msg;
+    ue_wrap::CachedObjRef drive;
+    Clock::time_point until{};
+};
+Delivery g_deliveries[coop::net::kMaxPeers];
+uint32_t g_lastRequest[coop::net::kMaxPeers]{};
+uint32_t g_requestId = 0;
+bool g_hostTakes = false;
+TakeMessage g_pendingTake;
+Clock::time_point g_takeUntil{};
+constexpr auto kTakeWait = std::chrono::seconds(10);
+
+// ---- legacy rack take deny records, correlated by CONTENT ----
 // Matching a deny on its slot alone can reap a legitimate unrelated birth from the same peer.
 // Drives carry no byte discriminator, so the correlation key is the ROW CONTENT HASH: the
 // loser's ghost holds exactly the row the WINNING take removed, both having raced the same
 // pre-race state. The host records the removed row's hash at every successful take apply, a
 // deny arms {senderSlot, rowHash}, and the reap fires when the denied ghost's payload arrives
-// with a matching hash -- exact, never a false positive. The birth intent itself is authored
-// normally.
+// with a matching hash. Two identical rows are indistinguishable on this old path.
 struct DenyRec { uint8_t slot = 0xFF; uint64_t rowHash = 0; Clock::time_point until{}; };
 DenyRec g_denies[8];
 constexpr auto kDenyTtl = std::chrono::seconds(10);
@@ -118,6 +153,7 @@ std::vector<uint8_t> RackCanonicalBlob(uint32_t rackEid, const DC::RackRow rows[
     coop::net::RackStateHead h{};
     h.rackEid = rackEid;
     h.op = 3;
+    h._pad1 = kHostTake;
     std::vector<uint8_t> out(sizeof(h));
     std::memcpy(out.data(), &h, sizeof(h));
     for (int i = 0; i < DC::kRackSlots; ++i) {
@@ -154,15 +190,27 @@ bool RackBlobHasAny(const std::vector<uint8_t>& blob) {
     return false;
 }
 
+std::wstring RackKey(void* rack) {
+    // prop_driveRack_C inherits Aprop_C. The unrelated actor_save_C accessor
+    // returns an empty string here even when the prop has a persistent key.
+    if (!ue_wrap::prop::IsDescendantOfProp(rack)) return {};
+    const auto key = ue_wrap::prop::GetKey(rack);
+    return key.ComparisonIndex ? R::ToString(key) : std::wstring{};
+}
+
 void SaveGoneRack(const std::wstring& key, const std::vector<uint8_t>& blob) {
-    if (key.empty() || !RackBlobHasAny(blob)) return;
+    if (key.empty()) return;
+    if (!RackBlobHasAny(blob)) {
+        g_goneRacks.erase(key);
+        return;
+    }
     if (g_goneRacks.size() >= kMaxGoneRacks && !g_goneRacks.count(key)) {
         auto oldest = g_goneRacks.begin();
         for (auto it = g_goneRacks.begin(); it != g_goneRacks.end(); ++it)
             if (it->second.at < oldest->second.at) oldest = it;
         g_goneRacks.erase(oldest);
     }
-    g_goneRacks[key] = GoneRack{blob, Clock::now()};
+    g_goneRacks[key] = GoneRack{blob, Clock::now(), {}};
     UE_LOGI("drive_rack: HOST saved departed rack key='%ls' contents for inventory return (#192)", key.c_str());
 }
 
@@ -199,6 +247,128 @@ bool HostBroadcastRackCanonical(uint32_t rackEid, void* rack, int toSlot /* -1 =
     return sent;
 }
 
+bool SendTake(coop::net::Session* s, uint8_t slot, const TakeMessage& msg) {
+    std::vector<uint8_t> bytes(sizeof(msg));
+    std::memcpy(bytes.data(), &msg, sizeof(msg));
+    return coop::blob_chunks::SendBlobToSlot(s, slot, coop::net::ReliableKind::RackState, g_nextSeq++, bytes);
+}
+
+uint64_t RowHash(const SD::Row& row) {
+    return coop::blob_chunks::Fnv64(coop::signal_wire::Serialize(row));
+}
+
+// The host moves a row to one real world drive before its author can pick it
+// up. A full hotbar, lost peer or failed reply leaves that drive in the world.
+// No speculative copy lives in the loser's hand, even for an empty drive.
+void HostRequest(coop::net::Session* s, uint8_t slot, TakeMessage msg) {
+    auto& h = msg.head;
+    if (slot == 0 || slot >= coop::net::kMaxPeers || h.idx >= DC::kRackSlots || !msg.request ||
+        msg.drive || !s->IsSlotWorldReady(slot) || msg.request <= g_lastRequest[slot]) return;
+    g_lastRequest[slot] = msg.request;
+    auto deny = [&] {
+        h.op = 2;
+        h._pad0 = kRequest;
+        SendTake(s, slot, msg);
+        ++g_cDenies;
+        UE_LOGI("drive_rack: denied request %u slot=%u rack=%u idx=%u", msg.request, slot, h.rackEid, h.idx);
+    };
+    auto& delivery = g_deliveries[slot];
+    if (delivery.msg.request || coop::prop_hold::HoldsReservation(slot)) return deny();
+    void* rack = LivePropActor(h.rackEid);
+    if (!rack || !DC::IsRackClass(R::ClassOf(rack)) ||
+        coop::prop_hold::HeldByOther(rack, slot) ||
+        !coop::element::IntentTarget::ForClientIntent(*s, slot, 200.f).Authorize(rack)) return deny();
+
+    DC::RackRow rows[DC::kRackSlots]{};
+    int n = 0;
+    if (!DC::ReadRack(rack, rows, n) || n != DC::kRackSlots) return deny();
+    const auto& expected = rows[h.idx];
+    if (!expected.has || RowHash(expected.row) != msg.rowHash) {
+        deny();
+        HostBroadcastRackCanonical(h.rackEid, rack, slot);
+        return;
+    }
+    auto* peer = coop::players::Registry::Get().Puppet(slot);
+    ue_wrap::FVector pos{};
+    if (!peer || !peer->TryGetLocation(pos)) return deny();
+    pos.Z += 40.f;
+    coop::desk_snd_fx::ScopedWireApply guard;
+    void* drive = ue_wrap::engine::SpawnActor(DC::DriveClass(), pos);
+    if (!drive) return deny();
+    SD::Row check;
+    if (!DC::WriteDriveRow(drive, expected.row) || !DC::ReadDriveRow(drive, check) ||
+        RowHash(check) != msg.rowHash || !DC::WriteRackRow(rack, h.idx, {})) {
+        ue_wrap::engine::DestroyActor(drive);
+        return deny();
+    }
+    DC::CallDriveUpd(drive);
+    DC::CallRackGen(rack);
+    // A legacy client may still send an optimistic take against this row.
+    g_takenRing[g_takenNext] = {h.rackEid, h.idx, msg.rowHash, Clock::now()};
+    g_takenNext = (g_takenNext + 1) % 8;
+    h.op = kPickup;
+    delivery.msg = msg;
+    delivery.drive.Set(drive);
+    delivery.until = Clock::now() + kTakeWait;
+    HostBroadcastRackCanonical(h.rackEid, rack, -1);
+    UE_LOGI("drive_rack: moved rack=%u idx=%u into drive for slot=%u request=%u",
+            h.rackEid, h.idx, slot, msg.request);
+}
+
+void PollTakes(coop::net::Session* session) {
+    const auto now = Clock::now();
+    if (IsHost()) {
+        for (uint8_t i = 1; i < coop::net::kMaxPeers; ++i) {
+            auto& delivery = g_deliveries[i];
+            if (!delivery.msg.request) continue;
+            void* drive = delivery.drive.Get();
+            if (!drive || now >= delivery.until) {
+                delivery = {};
+                continue;
+            }
+            const auto eid = coop::element::Registry::Get().EidForActor(drive);
+            if (!eid || eid == coop::element::kInvalidId) continue;
+            // A new mirror can simulate before the first movement packet
+            // parks it. Send pickup after the reliable end of the host's
+            // birth stream so that the body stays usable at grant time.
+            if (coop::prop_drive_host::ContextOf(drive, eid).open) continue;
+            delivery.msg.drive = eid;
+            if (SendTake(session, i, delivery.msg)) delivery = {};
+        }
+        return;
+    }
+    if (!g_pendingTake.request) return;
+    if (now >= g_takeUntil) {
+        UE_LOGW("drive_rack: pickup timed out for request=%u", g_pendingTake.request);
+        g_pendingTake = {};
+        return;
+    }
+    const uint32_t eid = g_pendingTake.drive;
+    if (!eid) return;
+    void* actor = LivePropActor(eid);
+    void* me = coop::players::Registry::Get().Local();
+    SD::Row row;
+    // The mirror is initially parked. The stock hotbar verb rejects a body
+    // without physics, even if the host has already granted the pickup.
+    if (!me || !actor || !DC::IsDriveClass(R::ClassOf(actor)) ||
+        coop::prop_act_request::HasPendingRequest() ||
+        coop::prop_drive_stream::IsParked(actor) ||
+        !ue_wrap::engine::IsActorRootSimulatingPhysics(actor) ||
+        !DC::ReadDriveRow(actor, row) || RowHash(row) != g_pendingTake.rowHash) return;
+    // The reply, actor birth and data travel independently. Once all three
+    // match, the normal prop_act grant/commit owns pickup and replication.
+    g_pendingTake = {};
+    bool collected = false;
+    const bool ran = ue_wrap::engine::CallMainPlayerAddObjectToFreeHotbarSlot(me, actor, {}, collected);
+    UE_LOGI("drive_rack: pickup drive eid=%u called=%d initial=%d", eid, ran, collected);
+}
+
+void ClearTakes() {
+    g_hostTakes = false;
+    g_pendingTake = {};
+    for (auto& delivery : g_deliveries) delivery = {};
+}
+
 void ClientSendRackOp(uint32_t rackEid, uint8_t op, uint8_t idx, const SD::Row* row) {
     auto* s = g_session.load(std::memory_order_acquire);
     if (!s || !s->connected()) return;
@@ -216,6 +386,47 @@ void ClientSendRackOp(uint32_t rackEid, uint8_t op, uint8_t idx, const SD::Row* 
     ++g_cRackOps;
 }
 
+// Only an empty replacement may inherit rows. If a write fails, retry the same
+// actor without publishing a partial rack or overwriting a conflicting row.
+bool RestoreRack(void* rack, const std::wstring& key, DC::RackRow* rows) {
+    auto it = g_goneRacks.find(key);
+    if (it == g_goneRacks.end()) return true;
+    DC::RackRow saved[DC::kRackSlots]{};
+    if (!ParseRackCanonical(it->second.blob, saved)) return false;
+    const bool retry = it->second.retry.Is(rack);
+    for (int i = 0; i < DC::kRackSlots; ++i) {
+        if (!rows[i].has) continue;
+        if (!retry || !saved[i].has ||
+            coop::signal_wire::Serialize(rows[i].row) != coop::signal_wire::Serialize(saved[i].row)) {
+            g_goneRacks.erase(it);
+            return true;
+        }
+    }
+    it->second.retry.Set(rack);
+    coop::desk_snd_fx::ScopedWireApply guard;
+    for (int i = 0; i < DC::kRackSlots; ++i)
+        if (saved[i].has && !rows[i].has && !DC::WriteRackRow(rack, i, saved[i])) return false;
+    int n = 0;
+    if (!DC::ReadRack(rack, rows, n) || n != DC::kRackSlots) return false;
+    for (int i = 0; i < DC::kRackSlots; ++i)
+        if (rows[i].has != saved[i].has || (saved[i].has &&
+            coop::signal_wire::Serialize(rows[i].row) != coop::signal_wire::Serialize(saved[i].row))) return false;
+    DC::CallRackGen(rack);
+    g_goneRacks.erase(it);
+    UE_LOGI("drive_rack: HOST restored pocketed rack key='%ls' (#192)", key.c_str());
+    return true;
+}
+
+void RetireRack(uint32_t eid) {
+    const auto key = g_rackKey.find(eid);
+    const auto shadow = g_rackShadow.find(eid);
+    if (key != g_rackKey.end() && shadow != g_rackShadow.end())
+        SaveGoneRack(key->second, shadow->second);
+    g_rackKey.erase(eid);
+    g_rackBase.erase(eid);
+    g_rackShadow.erase(eid);
+}
+
 // Derive index ops from the shadow (client) or broadcast canonical (host).
 void SweepRacks(bool announce) {
     std::vector<std::pair<uint32_t, void*>> racks;
@@ -227,13 +438,7 @@ void SweepRacks(bool announce) {
         for (auto it = g_rackActor.begin(); it != g_rackActor.end();) {
             const uint32_t eid = it->first;
             if (!liveIds.count(eid) || !it->second.Alive()) {
-                auto kit = g_rackKey.find(eid);
-                auto sit = g_rackShadow.find(eid);
-                if (kit != g_rackKey.end() && sit != g_rackShadow.end())
-                    SaveGoneRack(kit->second, sit->second);
-                g_rackKey.erase(eid);
-                g_rackBase.erase(eid);
-                g_rackShadow.erase(eid);
+                RetireRack(eid);
                 it = g_rackActor.erase(it);
             } else {
                 ++it;
@@ -243,7 +448,14 @@ void SweepRacks(bool announce) {
     for (const auto& [eid, rack] : racks) {
         DC::RackRow rows[DC::kRackSlots];
         int n = 0;
-        if (!DC::ReadRack(rack, rows, n)) continue;
+        if (!DC::ReadRack(rack, rows, n) || n != DC::kRackSlots) continue;
+        if (host) {
+            const auto key = RackKey(rack);
+            if (!key.empty()) {
+                if (!RestoreRack(rack, key, rows)) continue;
+                g_rackKey[eid] = key;
+            }
+        }
         std::vector<uint8_t> blob = RackCanonicalBlob(eid, rows);
         uint64_t h = coop::blob_chunks::Fnv64(blob);
         auto it = g_rackBase.find(eid);
@@ -251,26 +463,6 @@ void SweepRacks(bool announce) {
         const bool sameActor = act != g_rackActor.end() && act->second.Is(rack);
         if (it != g_rackBase.end() && sameActor && it->second == h) continue;
         if (!announce || it == g_rackBase.end() || !sameActor) {  // first sight of this actor
-            if (host) {
-                const std::wstring key = ue_wrap::prop::GetActorSaveKeyString(rack);
-                if (!key.empty()) g_rackKey[eid] = key;
-                auto git = key.empty() ? g_goneRacks.end() : g_goneRacks.find(key);
-                if (git != g_goneRacks.end() && !RackBlobHasAny(blob)) {
-                    DC::RackRow saved[DC::kRackSlots];
-                    if (ParseRackCanonical(git->second.blob, saved)) {
-                        coop::desk_snd_fx::ScopedWireApply guard;
-                        for (int i = 0; i < DC::kRackSlots; ++i) DC::WriteRackRow(rack, i, saved[i]);
-                        DC::CallRackGen(rack);
-                        if (DC::ReadRack(rack, rows, n)) {
-                            blob = RackCanonicalBlob(eid, rows);
-                            h = coop::blob_chunks::Fnv64(blob);
-                        }
-                        UE_LOGI("drive_rack: HOST restored pocketed rack key='%ls' onto eid=%u (#192)",
-                                key.c_str(), eid);
-                    }
-                    g_goneRacks.erase(git);
-                }
-            }
             g_rackBase[eid] = h;
             g_rackShadow[eid] = std::move(blob);
             if (announce && host) {
@@ -344,7 +536,7 @@ void HostApplyRackOp(const coop::net::RackStateHead& h, const std::vector<uint8_
     if (!rack || !DC::IsRackClass(R::ClassOf(rack))) return;
     DC::RackRow rows[DC::kRackSlots];
     int n = 0;
-    if (!DC::ReadRack(rack, rows, n) || h.idx >= DC::kRackSlots) return;
+    if (!DC::ReadRack(rack, rows, n) || n != DC::kRackSlots || h.idx >= DC::kRackSlots) return;
 
     auto deny = [&](uint8_t origOp) {
         coop::net::RackStateHead d{};
@@ -403,7 +595,8 @@ void HostApplyRackOp(const coop::net::RackStateHead& h, const std::vector<uint8_
             // row the winning take removed at this (rackEid, idx).
             uint64_t rowHash = 0;
             const auto now = Clock::now();
-            for (const auto& t : g_takenRing) {
+            for (int i = 1; i <= 8; ++i) {
+                const auto& t = g_takenRing[(g_takenNext + 8 - i) % 8];
                 if (t.rackEid == h.rackEid && t.idx == h.idx &&
                     now - t.when < kDenyTtl) { rowHash = t.rowHash; break; }
             }
@@ -441,7 +634,8 @@ void ClientApplyRackBlob(const coop::net::RackStateHead& h, const std::vector<ui
                 h._pad0, h.idx);
         return;
     }
-    if (h.op != 3) return;  // clients only ever apply canonical (+deny)
+    if (h.op != 3) return;
+    g_hostTakes = h._pad1 == kHostTake;
     void* rack = LivePropActor(h.rackEid);
     if (!rack) {
         // Held for the rack's bind, the newest canonical winning (a canonical is an absolute state). MTA drops
@@ -492,6 +686,7 @@ void ReplayRack(const uint8_t* bytes, size_t n, int senderSlot) {
 }
 
 void PrimeRacks() {
+    g_rackKey.clear();
     g_rackBase.clear();
     g_rackShadow.clear();
     g_rackActor.clear();
@@ -512,11 +707,55 @@ void Install(coop::net::Session* session) {
     // is shared slot/rack ctx) -- it forwards rack marks via MarkDirtyFromVerb.
 }
 
+void BeforePickupDestroy(uint32_t eid, void* actor) {
+    if (!IsHost() || !actor || !DC::IsRackClass(R::ClassOf(actor))) return;
+    const auto key = RackKey(actor);
+    DC::RackRow rows[DC::kRackSlots]{};
+    int n = 0;
+    if (key.empty() || !DC::ReadRack(actor, rows, n) || n != DC::kRackSlots) return;
+    // A take/insert can occur after the last sweep. Refresh the shadow now.
+    // Only a confirmed disappearance makes it restorable.
+    g_rackKey[eid] = key;
+    g_rackActor[eid].Set(actor);
+    g_rackShadow[eid] = RackCanonicalBlob(eid, rows);
+    g_rackDirty.store(true, std::memory_order_relaxed);
+}
+
+void AfterPickupDestroy(uint32_t eid) {
+    if (g_rackActor.erase(eid)) RetireRack(eid);
+}
+
+void OnHostPlacement(void* actor) {
+    if (!actor || !IsHost() || !DC::IsRackClass(R::ClassOf(actor))) return;
+    g_rackDirty.store(true, std::memory_order_relaxed);
+    if (g_worldGeneration != ue_wrap::world_identity::Generation()) return;
+    const auto key = RackKey(actor);
+    if (key.empty() || !g_goneRacks.count(key)) return;
+    DC::RackRow rows[DC::kRackSlots]{};
+    int n = 0;
+    if (DC::ReadRack(actor, rows, n) && n == DC::kRackSlots && RestoreRack(actor, key, rows)) return;
+    UE_LOGW("drive_rack: incomplete placement for key='%ls', retrying in sweep", key.c_str());
+}
+
 void Tick() {
     auto* s = g_session.load(std::memory_order_acquire);
     if (!s) return;
     if (!DC::EnsureResolved()) return;
 
+    const auto generation = ue_wrap::world_identity::Generation();
+    if (generation != g_worldGeneration) {
+        const auto previous = g_worldGeneration;
+        const auto cached = g_goneRacks.size();
+        g_worldGeneration = generation;
+        ClearTakes();
+        for (auto& d : g_denies) d = {};
+        for (auto& t : g_takenRing) t = {};
+        if (previous) g_rackAsm.Clear();
+        g_goneRacks.clear();
+        UE_LOGI("drive_rack: world %u -> %u, cached racks %zu -> %zu",
+                previous, generation, cached, g_goneRacks.size());
+        g_primed = false;
+    }
     // Connect seed: (re-)prime silently at the connected rising edge so the
     // state AT connect is the ground truth (no pre-connect edge storms).
     const bool conn = s->connected();
@@ -528,6 +767,7 @@ void Tick() {
     g_wasConnected = conn;
     if (!conn) return;
 
+    PollTakes(s);
     // Barrier drain: verb dirty-mark -> immediate diff-gated processing.
     if (g_rackDirty.exchange(false, std::memory_order_relaxed))
         SweepRacks(/*announce*/true);
@@ -550,11 +790,31 @@ void Tick() {
 
 void OnRackStateChunk(const coop::net::BlobChunkPayload& p, uint8_t senderSlot) {
     std::vector<uint8_t> blob;
+    auto* s = g_session.load(std::memory_order_acquire);
+    if (!s || senderSlot >= coop::net::kMaxPeers || IsHost() == (senderSlot == 0)) return;
     if (!g_rackAsm.OnChunk(p, senderSlot, blob)) return;
     if (!DC::EnsureResolved()) return;
     coop::net::RackStateHead h{};
     if (blob.size() < sizeof(h)) return;
     std::memcpy(&h, blob.data(), sizeof(h));
+    if (h.op == kRequest || h.op == kPickup || (h.op == 2 && h._pad0 == kRequest)) {
+        if (blob.size() != sizeof(TakeMessage)) return;
+        TakeMessage msg;
+        std::memcpy(&msg, blob.data(), sizeof(msg));
+        if (IsHost()) {
+            if (h.op == kRequest) HostRequest(s, senderSlot, msg);
+        } else if (g_pendingTake.request && msg.request == g_pendingTake.request &&
+                   h.rackEid == g_pendingTake.head.rackEid && h.idx == g_pendingTake.head.idx &&
+                   msg.rowHash == g_pendingTake.rowHash) {
+            if (h.op == 2) {
+                UE_LOGI("drive_rack: host denied request=%u, item unchanged", msg.request);
+                g_pendingTake = {};
+            } else if (h.op == kPickup && msg.drive && !g_pendingTake.drive) {
+                g_pendingTake.drive = msg.drive;
+            }
+        }
+        return;
+    }
     if (IsHost()) {
         if (h.op == 0 || h.op == 1) HostApplyRackOp(h, blob, senderSlot);
         // ops 2/3 never legitimately arrive at the host
@@ -572,6 +832,44 @@ void QueueConnectBroadcastForSlot(int peerSlot) {
     for (const auto& [eid, rack] : racks)
         HostBroadcastRackCanonical(eid, rack, peerSlot);
     UE_LOGI("drive_rack: connect seed -> joiner slot %d (%zu racks)", peerSlot, racks.size());
+}
+
+bool RequestTake(void* rack, void* component) {
+    auto* s = g_session.load(std::memory_order_acquire);
+    if (!s || !s->connected() || IsHost() || !g_hostTakes) return false;
+    const auto eid = coop::element::Registry::Get().EidForActor(rack);
+    if (!eid || eid == coop::element::kInvalidId) return false;
+    if (!component || g_pendingTake.request) return true;
+    int idx = 0;
+    while (idx < DC::kRackSlots && DC::RackSlot(rack, idx) != component) ++idx;
+    if (idx == DC::kRackSlots) return true;
+    DC::RackRow rows[DC::kRackSlots]{};
+    int n = 0;
+    if (!DC::ReadRack(rack, rows, n) || n != DC::kRackSlots) return true;
+    if (!rows[idx].has) return false;  // let the game show "Empty slot"
+    TakeMessage msg;
+    msg.head.rackEid = eid;
+    msg.head.idx = static_cast<uint8_t>(idx);
+    msg.head.op = kRequest;
+    msg.rowHash = RowHash(rows[idx].row);
+    msg.request = ++g_requestId;
+    if (SendTake(s, 0, msg)) {
+        g_pendingTake = msg;
+        g_takeUntil = Clock::now() + kTakeWait;
+        ++g_cRackOps;
+        UE_LOGI("drive_rack: requested rack=%u idx=%d id=%u", eid, idx, msg.request);
+    } else {
+        UE_LOGW("drive_rack: request for rack=%u idx=%d was not sent", eid, idx);
+    }
+    return true;
+}
+
+void OnPeerLeft(uint8_t slot) {
+    if (slot >= coop::net::kMaxPeers) return;
+    g_rackAsm.ClearSlot(slot);
+    g_deliveries[slot] = {};
+    g_lastRequest[slot] = 0;
+    for (auto& d : g_denies) if (d.slot == slot) d = {};
 }
 
 void MarkDirtyFromVerb() {
@@ -599,6 +897,8 @@ uint64_t HostCanonicalsSent() {
 }
 
 void OnDisconnect() {
+    ClearTakes();
+    for (auto& last : g_lastRequest) last = 0;
     g_wrongClassSaid.clear();
     g_rackDirty.store(false, std::memory_order_relaxed);
     g_rackBase.clear();

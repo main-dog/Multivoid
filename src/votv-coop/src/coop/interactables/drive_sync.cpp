@@ -199,10 +199,17 @@ sg::Verdict OnVerbEntry(const sg::Call& b) {
             }
             break;
         }
-        case kVerbRackTake:
-            if (DC::IsRackClass(R::ClassOf(b.object)))
+        case kVerbRackTake: {
+            if (DC::IsRackClass(R::ClassOf(b.object))) {
+                static R::ParamOffset comp{L"comp"};
+                const auto off = comp.Of(b.function);
+                if (b.locals && off >= 0 && coop::drive_rack_sync::RequestTake(
+                        b.object, *reinterpret_cast<void**>(b.locals + off)))
+                    return sg::Verdict::Cancel;
                 coop::drive_rack_sync::MarkDirtyFromVerb();
+            }
             break;
+        }
         default: break;
     }
     return sg::Verdict::Run;

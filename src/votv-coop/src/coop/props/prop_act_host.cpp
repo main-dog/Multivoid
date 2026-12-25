@@ -5,6 +5,7 @@
 #include "coop/creatures/kerfur_entity.h"
 #include "coop/element/intent_authority.h"
 #include "coop/element/registry.h"
+#include "coop/interactables/drive_rack_sync.h"
 #include "coop/net/intent_queue.h"
 #include "coop/net/net_clock.h"
 #include "coop/net/protocol.h"
@@ -474,11 +475,13 @@ void OnCommit(const coop::net::PropActCommitPayload& p, uint8_t senderSlot) {
     // The eid alone names the prop (no key), so the key fallback can never pick a sibling.
     ue_wrap::CachedObjRef before;
     before.Set(actor);
+    coop::drive_rack_sync::BeforePickupDestroy(p.eid, actor);
     coop::net::PropDestroyPayload dp{};
     dp.elementId = p.eid;
     coop::remote_prop::DestroyJudged(dp, senderSlot);
     const bool destroyed = !before.Is(actor);
     if (internal::AfterDestroy(destroyed) == internal::AfterStep::FanOut) {
+        coop::drive_rack_sync::AfterPickupDestroy(p.eid);
         coop::kerfur_entity::ReleaseKerfurForEid(p.eid);
         g_session->SendReliable(ReliableKind::PropDestroy, &dp, sizeof(dp), senderSlot);
     } else {

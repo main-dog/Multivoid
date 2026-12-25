@@ -88,6 +88,8 @@ struct RackRow {
 // Read all 16 (false if arrays unresolved/malformed). Num!=16 tolerated
 // (reads min(Num,16); reports actual in outNum).
 bool ReadRack(void* rackActor, RackRow out[kRackSlots], int& outNum);
+// The collision component that getDrive looks up in the rack's slots array.
+void* RackSlot(void* rackActor, int index);
 // Write ONE row (has=false writes the empty row). Same pin doctrine as
 // signal_dynamic::WriteStructLive.
 bool WriteRackRow(void* rackActor, int idx, const RackRow& in);

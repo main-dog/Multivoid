@@ -44,6 +44,7 @@ Clock::time_point g_nextTry{};
 R::InstanceOffset g_eraserSlot{L"driveSLot_obj"};  // signalDriveEraser_C (typo'd in the BP)
 R::InstanceOffset g_rackData{L"data"};             // prop_driveRack_C (TArray<row>, stride SD::kStride)
 R::InstanceOffset g_rackHas{L"has"};               // prop_driveRack_C (TArray<bool>)
+R::InstanceOffset g_rackSlots{L"slots"};
 
 // ---- instance caches (slot, serial and world, validated per access) ----
 CachedObjRef g_slots[kRoleCount];   // resolved slot ACTORS per role
@@ -221,6 +222,15 @@ bool CallDriveUpd(void* driveActor) {
     if (!driveActor || !g_driveUpdFn) return false;
     ue_wrap::ParamFrame f(g_driveUpdFn);
     return f.valid() && ue_wrap::Call(driveActor, f);
+}
+
+void* RackSlot(void* rackActor, int index) {
+    if (!rackActor || index < 0 || index >= kRackSlots) return nullptr;
+    const int32_t off = g_rackSlots.Of(rackActor);
+    if (off < 0) return nullptr;
+    int32_t n = 0;
+    auto** slots = reinterpret_cast<void**>(ArrayAt(rackActor, off, n));
+    return slots && n == kRackSlots ? slots[index] : nullptr;
 }
 
 bool ReadRack(void* rackActor, RackRow out[kRackSlots], int& outNum) {

@@ -8,6 +8,7 @@
 #include "coop/dev/container_route_census.h"   // IsEnabled -- the dev read of the last place spawn is kept only while it runs
 #include "coop/dev/prop_birth_key_probe.h"   // the seam's key-timing and drain-exit instrumentation
 #include "coop/element/registry.h"          // EidForActor (drain: tracked/mirror exclusion)
+#include "coop/interactables/drive_rack_sync.h"
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
 #include "coop/player/hand_item.h"          // LocalHandActor (place detect: exclude the hand display)
@@ -630,6 +631,7 @@ void OnPropDropIntent(coop::net::Session& session, const coop::net::PropDropInte
         return;
     }
     void* actor = HostSpawnPlacedProp(p, cls, key, senderSlot);
+    if (actor) coop::drive_rack_sync::OnHostPlacement(actor);
     // A data drive the client brought in: its row, which only that client has, is the one the host takes for it.
     if (actor) coop::drive_payload_sync::NoteClientBrought(actor, senderSlot);
     if (actor) {
