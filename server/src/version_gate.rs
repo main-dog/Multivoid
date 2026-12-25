@@ -16,7 +16,7 @@
 //! proto==0 (legacy pre-v122 hosts) always passed and still does.
 
 /// "0.9.0n" shape: three '.'-separated numeric parts (1-2 digits), the last
-/// with an optional 1-2 letter suffix. Hand-rolled -- no regex dependency.
+/// with an optional 1-2 letter suffix or a numeric revision (_2, _0009).
 pub fn game_shape_ok(game: &str) -> bool {
     let parts: Vec<&str> = game.split('.').collect();
     if parts.len() != 3 {
@@ -29,8 +29,13 @@ pub fn game_shape_ok(game: &str) -> bool {
     let last = parts[2];
     let dig_end = last.bytes().take_while(|b| b.is_ascii_digit()).count();
     let suffix = &last[dig_end..];
-    dig_end >= 1 && dig_end <= 2 && suffix.len() <= 2
-        && suffix.bytes().all(|b| b.is_ascii_lowercase())
+    if !(1..=2).contains(&dig_end) {
+        return false;
+    }
+    if let Some(revision) = suffix.strip_prefix('_') {
+        return (1..=4).contains(&revision.len()) && revision.bytes().all(|b| b.is_ascii_digit());
+    }
+    suffix.len() <= 2 && suffix.bytes().all(|b| b.is_ascii_lowercase())
 }
 
 /// The running game build a host reads from its own install (the mod's `ue_wrap/core/game_build`):
@@ -141,6 +146,8 @@ mod tests {
 
     #[test]
     fn game_shape_accepts_real_votv_versions() {
+        assert!(version_gate("0.10.0_2", 294, "6af4b3e1-b7b8be54e2346406").is_ok());
+        assert!(game_shape_ok("0.10.0_0009"));
         for g in ["0.9.0n", "0.8.1c", "0.7.0", "0.9.0", "1.0.0", "0.9.1pt"] {
             assert!(game_shape_ok(g), "{g} should pass");
         }
@@ -148,6 +155,9 @@ mod tests {
 
     #[test]
     fn game_shape_refuses_garbage() {
+        for g in ["0.10.0_", "0.10.0_2x", "0.10._2", "0.10.0__2", "0.10.0a_2", "0.10.0_12345"] {
+            assert!(version_gate(g, 294, "").is_err());
+        }
         for g in ["", "lol", "0.9", "0.9.0.1", "0.9.0N", "0.9.0nnn", "999.9.0n",
                   "0.9.0n b148", "<script>", "0..0", "0.9.вot"] {
             assert!(!game_shape_ok(g), "{g} should fail");

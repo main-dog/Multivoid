@@ -100,6 +100,23 @@ fn full_table(proved: impl Fn(usize) -> bool, base: Instant) -> (MasterState, Ve
 }
 
 #[test]
+fn b294_lists_and_renews_the_revisioned_game() {
+    let (env, mut state, h) = (Env::new(), MasterState::new(), host());
+    let mut body = env.signed(&mut state, IP, &h, 294, NAME);
+    body["game"] = json!("0.10.0_2");
+    let (status, answer) = env.create(&mut state, IP, &body);
+    assert_eq!(status, 200, "{answer}");
+    let beat = json!({"sessionId": answer["sessionId"], "token": answer["token"]});
+    assert_eq!(h_heartbeat(&mut state, IP, &beat).0, 200);
+    let rows = build_rows(&state);
+    let mine = rows_of(&rows, &h);
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0]["lobbyId"], answer["lobbyId"]);
+    assert_eq!(mine[0]["game"], "0.10.0_2");
+    assert_eq!(mine[0]["proved"], true);
+}
+
+#[test]
 fn a_valid_proof_lists_a_proved_row_that_names_its_key() {
     let (env, mut state, h) = (Env::new(), MasterState::new(), host());
     let body = env.signed(&mut state, IP, &h, NEW, NAME);
