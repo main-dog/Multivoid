@@ -249,22 +249,34 @@ void Resolve(const std::wstring& link, std::function<void(std::wstring direct)> 
         return;
     }
     std::thread([link, finish = std::move(finish)] {
-        const std::string out = RunTool(link);
-        g_running.fetch_sub(1);
-        // The first line that is an address.
         std::wstring direct;
-        size_t at = 0;
-        while (at < out.size()) {
-            size_t end = out.find_first_of("\r\n", at);
-            if (end == std::string::npos) end = out.size();
-            if (end - at > 8 && out.compare(at, 4, "http") == 0) {
-                direct.assign(out.begin() + static_cast<std::ptrdiff_t>(at), out.begin() + static_cast<std::ptrdiff_t>(end));
-                break;
+        try {
+            const std::string out = RunTool(link);
+            // The first line that is an address.
+            size_t at = 0;
+            while (at < out.size()) {
+                size_t end = out.find_first_of("\r\n", at);
+                if (end == std::string::npos) end = out.size();
+                if (end - at > 8 && out.compare(at, 4, "http") == 0) {
+                    direct.assign(out.begin() + static_cast<std::ptrdiff_t>(at), out.begin() + static_cast<std::ptrdiff_t>(end));
+                    break;
+                }
+                at = end + 1;
             }
-            at = end + 1;
+            if (!direct.empty()) ToCache(link, direct);
+        } catch (const std::exception& e) {
+            UE_LOGE("tv_link: resolver worker threw: %s", e.what());
+        } catch (...) {
+            UE_LOGE("tv_link: resolver worker threw a non-standard exception");
         }
-        if (!direct.empty()) ToCache(link, direct);
-        finish(std::move(direct));
+        g_running.fetch_sub(1);
+        try {
+            finish(std::move(direct));
+        } catch (const std::exception& e) {
+            UE_LOGE("tv_link: finish callback threw: %s", e.what());
+        } catch (...) {
+            UE_LOGE("tv_link: finish callback threw a non-standard exception");
+        }
     }).detach();
 }
 

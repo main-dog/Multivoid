@@ -17,6 +17,7 @@
 #include "ue_wrap/desk/space_renderer.h"
 
 #include "ue_wrap/core/call.h"
+#include "ue_wrap/core/kismet_timer.h"
 #include "ue_wrap/core/fname_utils.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
@@ -351,21 +352,12 @@ bool RemoveSignalByIdentity(float x, float y, float z, float frequency) {
 bool KillClientSpawnTimer() {
     void* inst = Instance();
     if (!inst) return false;
-    if (!g_clearTimerFn || !g_kismetSysCdo) {
+    if (!ue_wrap::kismet_timer::Clear(inst, L"spawnSignal")) {
         UE_LOGW("space_renderer: K2_ClearTimer unresolved -- roller suppression falls "
                 "back to the per-poll sweep");
         return false;
     }
-    // K2_ClearTimer(Object, FunctionName): builds the delegate from
-    // object+fname internally -- the exact inverse of the BP's
-    // K2_SetTimerDelegate({self, spawnSignal}) arm (uber @3880).
-    ue_wrap::ParamFrame f(g_clearTimerFn);
-    if (!f.valid()) return false;
-    f.Set<void*>(L"Object", inst);
-    const wchar_t* fn = L"spawnSignal";
-    struct { const wchar_t* data; int32_t num; int32_t max; } fs{ fn, 12, 12 };
-    if (!f.SetRaw(L"FunctionName", &fs, sizeof(fs))) return false;
-    return ue_wrap::Call(g_kismetSysCdo, f);
+    return true;
 }
 
 bool ZeroMovement() {

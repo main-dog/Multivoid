@@ -12,6 +12,7 @@
 #include "coop/props/prop_echo_suppress.h"   // ScopedMirrorSpawn / InMirrorSpawnScope
 
 #include "ue_wrap/core/call.h"
+#include "ue_wrap/core/kismet_timer.h"
 #include "ue_wrap/engine/engine.h"
 #include "ue_wrap/core/fname_utils.h"
 #include "ue_wrap/core/game_thread.h"
@@ -130,24 +131,12 @@ float YawOfQuat(float qx, float qy, float qz, float qw) {
 // K2_ClearTimer(Object, FunctionName) is the inverse of the graph's K2_SetTimerDelegate; the blink is left running.
 // The Figura arms one: the 0.1 s `CustomEvent_0`, which reads the LOCAL camera and destroys the actor within 1.75 m of it.
 void ClearMirrorTimers(void* actor, uint8_t classId) {
-    static void* sCdo = nullptr;
-    static void* sFn = nullptr;
-    if (!sCdo) sCdo = R::FindClassDefaultObject(L"KismetSystemLibrary");
-    if (sCdo && !sFn) sFn = R::FindFunction(R::ClassOf(sCdo), L"K2_ClearTimer");
-    if (!sCdo || !sFn) return;
     static const wchar_t* const kEyerTimers[] = {L"despawn", L"del", L"addAnger"};
     static const wchar_t* const kFiguraTimers[] = {L"CustomEvent_0"};
     const wchar_t* const* names = classId == 1 ? kFiguraTimers : kEyerTimers;
     const size_t nameCount = classId == 1 ? sizeof(kFiguraTimers) / sizeof(kFiguraTimers[0]) : sizeof(kEyerTimers) / sizeof(kEyerTimers[0]);
-    for (size_t ni = 0; ni < nameCount; ++ni) {
-        const wchar_t* name = names[ni];
-        ue_wrap::ParamFrame f(sFn);
-        if (!f.valid()) continue;
-        f.Set<void*>(L"Object", actor);
-        const int32_t num = static_cast<int32_t>(std::wcslen(name)) + 1;
-        struct { const wchar_t* data; int32_t n; int32_t m; } fs{name, num, num};
-        if (f.SetRaw(L"FunctionName", &fs, sizeof(fs))) ue_wrap::Call(sCdo, f);
-    }
+    for (size_t ni = 0; ni < nameCount; ++ni)
+        ue_wrap::kismet_timer::Clear(actor, names[ni]);
 }
 
 void DestroyMirrorActor(void* actor, int32_t idx) {

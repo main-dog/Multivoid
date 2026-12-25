@@ -475,6 +475,7 @@ void Session::NetThread() {
     uint64_t pauseDepthHits = 0, pauseParkHits = 0;
     size_t   pauseWorstDepth = 0;
 
+    try {
     while (running_.load()) {
         // 0a) The slots an off-thread kick queued are freed, and the session's aggregate state is
         // written, before anything of this pass: this thread is the only one that frees a slot or
@@ -746,6 +747,13 @@ void Session::NetThread() {
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    } catch (const std::exception& e) {
+        UE_LOGE("net: NetThread threw uncaught exception: %s -- stopping session cleanly", e.what());
+        running_.store(false, std::memory_order_release);
+    } catch (...) {
+        UE_LOGE("net: NetThread threw unknown exception -- stopping session cleanly");
+        running_.store(false, std::memory_order_release);
     }
 }
 

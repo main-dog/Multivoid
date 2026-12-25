@@ -92,9 +92,10 @@ bool Scan(std::vector<SaveInfo>& out) {
     std::error_code ec;
     for (std::filesystem::directory_iterator it{std::filesystem::path(root), ec}, end; !ec && it != end;
          it.increment(ec)) {
-        if (!it->is_directory(ec)) continue;
+        std::error_code entryEc;
+        if (!it->is_directory(entryEc) || entryEc) continue;
         const std::wstring name = it->path().filename().wstring();
-        if (!std::filesystem::exists(it->path() / L"main.meta", ec)) continue;  // not a save folder
+        if (!std::filesystem::exists(it->path() / L"main.meta", entryEc) || entryEc) continue;  // not a save folder
         void* meta = save_folder::LoadCompressed(L"main", save_folder::FolderPath(name), L".meta");
         if (!meta) {
             UE_LOGW("save_browser: '%ls' has an unreadable main.meta -- not listed", name.c_str());

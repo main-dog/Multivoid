@@ -3,6 +3,7 @@
 #include "ue_wrap/desk/dish.h"
 
 #include "ue_wrap/core/call.h"
+#include "ue_wrap/core/kismet_timer.h"
 #include "ue_wrap/core/field_io.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/object_index.h"
@@ -549,17 +550,7 @@ void* DisherInstance() {
 }
 
 bool ParkDisher(void* inst) {
-    if (!inst || !g_clearTimerFn || !g_kismetSysCdo) return false;
-    // K2_ClearTimer(Object, FunctionName="do") -- the exact inverse of the blueprint's one-shot
-    // K2_SetTimerDelegate({self, do}) arm, the same shape space_renderer's KillClientSpawnTimer
-    // uses.
-    ue_wrap::ParamFrame f(g_clearTimerFn);
-    if (!f.valid()) return false;
-    f.Set<void*>(L"Object", inst);
-    const wchar_t* fn = L"do";
-    struct { const wchar_t* data; int32_t num; int32_t max; } fs{ fn, 3, 3 };
-    if (!f.SetRaw(L"FunctionName", &fs, sizeof(fs))) return false;
-    return ue_wrap::Call(g_kismetSysCdo, f);
+    return inst && ue_wrap::kismet_timer::Clear(inst, L"do");
 }
 
 bool RestoreDisher(void* inst) {

@@ -170,10 +170,11 @@ std::vector<std::wstring> PakDirs() {
     std::vector<std::wstring> dirs;
     fs::path multivoid = logic / L"multivoid";
     if (fs::is_directory(multivoid, ec)) dirs.push_back(multivoid.wstring());
-    for (const auto& de : fs::directory_iterator(logic, ec)) {
-        if (!de.is_directory(ec)) continue;
-        if (de.path() == multivoid) continue;
-        dirs.push_back(de.path().wstring());
+    for (fs::directory_iterator it(logic, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entryEc;
+        if (!it->is_directory(entryEc) || entryEc) continue;
+        if (it->path() == multivoid) continue;
+        dirs.push_back(it->path().wstring());
     }
     return dirs;
 }
@@ -210,9 +211,11 @@ const std::vector<SkinEntry>& Entries(bool rescan) {
     // lane's copy beats a managed duplicate of the same model).
     std::vector<std::string> seen;
     for (const std::wstring& dirW : dirs) {
-        for (const auto& de : fs::directory_iterator(dirW, ec)) {
-            if (!de.is_regular_file(ec)) continue;
-            const fs::path& p = de.path();
+        std::error_code dirEc;
+        for (fs::directory_iterator it(dirW, dirEc), end; !dirEc && it != end; it.increment(dirEc)) {
+            std::error_code entryEc;
+            if (!it->is_regular_file(entryEc) || entryEc) continue;
+            const fs::path& p = it->path();
             std::wstring ext = p.extension().wstring();
             for (wchar_t& c : ext) c = static_cast<wchar_t>(::towlower(c));
             if (ext != L".pak") continue;

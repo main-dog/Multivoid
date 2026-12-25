@@ -51,10 +51,7 @@ constexpr Row kRows[] = {
     // stops on that circle, up to 1000 cm off it by the navmesh projection, so the range is that circle and half again: a player it
     // is stalking is never dropped for standing where it stopped, and one that went away is.
     {L"npc_krampus_C", kPawn | kMain | kCam, 7500.f, "krampus"},
-    // GetPlayerPawn(0) in receivetick (the chase's move proxy, the pin-down's trace and its pull), getMainPlayer in the pin-down's
-    // anim targets, GetPlayerCameraManager(0) as the trace's origin (K2_GetActorLocation only). Its sense is a SphereOverlapActors of
-    // 15000 cm (receivetick, 0x466a6000) around itself, and the same actors are its pin-down's candidates.
-    {L"tentacleBall_C", kPawn | kMain | kCam, 15000.f, "tentacle ball"},
+    // tentacleBall_C removed (RAW-042): caused PhysX crash and exit hang until verified safe.
     // gettarget (the move-to goal when no specificTarget is set), playerSwing (the distance test of its reputation hit), receivetick
     // and throw (the ballistic throw at the player), playerSpd (GetPlayerCharacter), GetPlayerCameraManager(0) as a trace origin
     // (K2_GetActorLocation only). Its Blueprint tests no range to follow.

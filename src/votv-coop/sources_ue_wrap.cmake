@@ -23,6 +23,7 @@ set(VOTVCOOP_SOURCES_UE_WRAP_1
     src/ue_wrap/core/class_load.cpp
     src/ue_wrap/core/engine_heap.cpp
     src/ue_wrap/core/hook.cpp
+    src/ue_wrap/core/kismet_timer.cpp
     src/ue_wrap/core/hook_drill.cpp
     src/ue_wrap/core/hot_path_guard.cpp
     src/ue_wrap/core/game_thread.cpp

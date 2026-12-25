@@ -6,6 +6,7 @@
 // requires the filled table's two local-call handlers to name the same function.
 
 #include "ue_wrap/core/script_gate.h"
+#include "ue_wrap/core/script_loop_guard.h"
 
 #include "ue_wrap/core/fname_utils.h"
 #include "ue_wrap/core/game_thread.h"
@@ -222,6 +223,22 @@ __declspec(noinline) std::uintptr_t __fastcall LoopDetour(void* ctx, void* stack
     }
     call.stack = stack;
     call.depth = t_depth + 1;
+    const LoopAction loopAction = CheckLoopDepth(call.depth);
+    if (loopAction == LoopAction::Warn) {
+        const std::wstring cls = call.object ? R::ClassNameOf(call.object) : L"<null>";
+        const std::wstring fnName = fn ? R::ToString(R::NameOf(fn)) : L"<null>";
+        UE_LOGE("script_gate: watched loop depth %d -- class='%ls' fn='%ls' object=%p (likely runaway recursion)",
+                call.depth, cls.c_str(), fnName.c_str(), call.object);
+        ue_wrap::log::Flush();
+    } else if (loopAction == LoopAction::Break) {
+        const std::wstring cls = call.object ? R::ClassNameOf(call.object) : L"<null>";
+        const std::wstring fnName = fn ? R::ToString(R::NameOf(fn)) : L"<null>";
+        UE_LOGE("script_gate: BREAKING watched loop at depth %d -- class='%ls' fn='%ls' object=%p to prevent stack overflow",
+                call.depth, cls.c_str(), fnName.c_str(), call.object);
+        ue_wrap::log::Flush();
+        g_cancelled.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
     call.fromOurCode = R::InCoopDispatch();
     // The scope word: local to this dispatch and zero here, so only a matched call pays for it.
     std::uintptr_t scopeWord = 0;

@@ -252,25 +252,33 @@ void StartPack() {
     int none = 0;
     if (!g_pack.compare_exchange_strong(none, 1)) return;  // working, ready, or failed for this process
     std::thread([] {
-        std::vector<uint8_t> bytes;
-        uint8_t sha[kSha] = {};
-        if (!ReadWhole(OwnPath(), bytes, kMaxSize) || !Sha256(bytes.data(), bytes.size(), sha) ||
-            std::memcmp(sha, BT::Self().sha256, kSha) != 0) {
-            UE_LOGW("build_share: this host's main.dll could not be read as the build it runs -- it is not shared");
+        try {
+            std::vector<uint8_t> bytes;
+            uint8_t sha[kSha] = {};
+            if (!ReadWhole(OwnPath(), bytes, kMaxSize) || !Sha256(bytes.data(), bytes.size(), sha) ||
+                std::memcmp(sha, BT::Self().sha256, kSha) != 0) {
+                UE_LOGW("build_share: this host's main.dll could not be read as the build it runs -- it is not shared");
+                g_pack.store(3);
+                return;
+            }
+            mz_ulong packed = mz_compressBound(static_cast<mz_ulong>(bytes.size()));
+            std::vector<uint8_t> out(packed);
+            if (mz_compress2(out.data(), &packed, bytes.data(), static_cast<mz_ulong>(bytes.size()), 6) != MZ_OK) {
+                UE_LOGW("build_share: this host's main.dll could not be deflated -- it is not shared");
+                g_pack.store(3);
+                return;
+            }
+            out.resize(packed);
+            g_file = std::move(out);
+            UE_LOGI("build_share: this host's build is ready to send (%zu bytes, %zu deflated)", bytes.size(), g_file.size());
+            g_pack.store(2);
+        } catch (const std::exception& e) {
+            UE_LOGE("build_share: pack worker threw: %s", e.what());
             g_pack.store(3);
-            return;
-        }
-        mz_ulong packed = mz_compressBound(static_cast<mz_ulong>(bytes.size()));
-        std::vector<uint8_t> out(packed);
-        if (mz_compress2(out.data(), &packed, bytes.data(), static_cast<mz_ulong>(bytes.size()), 6) != MZ_OK) {
-            UE_LOGW("build_share: this host's main.dll could not be deflated -- it is not shared");
+        } catch (...) {
+            UE_LOGE("build_share: pack worker threw a non-standard exception");
             g_pack.store(3);
-            return;
         }
-        out.resize(packed);
-        g_file = std::move(out);
-        UE_LOGI("build_share: this host's build is ready to send (%zu bytes, %zu deflated)", bytes.size(), g_file.size());
-        g_pack.store(2);
     }).detach();
 }
 

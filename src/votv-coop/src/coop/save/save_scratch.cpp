@@ -80,14 +80,15 @@ void SweepStale() {
     std::error_code ec;
     const auto now = fs::file_time_type::clock::now();
     std::vector<std::wstring> stale;
-    for (const auto& e : fs::directory_iterator(root, ec)) {
-        const std::wstring leaf = e.path().filename().wstring();
+    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::wstring leaf = it->path().filename().wstring();
         bool isStale = false;
         if (const DWORD pid = JoinerPid(leaf)) {
             isStale = !ProcessRuns(pid);
         } else if (leaf == kCaptureLeaf) {
-            const auto written = fs::last_write_time(e.path(), ec);
-            isStale = !ec && now - written > kCaptureMaxAge;
+            std::error_code entryEc;
+            const auto written = fs::last_write_time(it->path(), entryEc);
+            isStale = !entryEc && now - written > kCaptureMaxAge;
         }
         if (isStale) stale.push_back(leaf);
     }

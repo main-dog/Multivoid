@@ -23,6 +23,7 @@
 #include "coop/dev/spawn_npc.h"
 #include "coop/element/mirror_managers.h"
 #include "coop/element/registry.h"
+#include "ue_wrap/core/kismet_timer.h"
 #include "coop/net/session.h"
 #include "coop/player/players_registry.h"
 #include "coop/props/prop_snapshot.h"
@@ -103,25 +104,12 @@ int CopiesOf(void* actor) {
 // kerfur's: K2_ClearTimer(Object, FunctionName) on KismetSystemLibrary's default object, the name an FString whose
 // count and capacity include the terminator.
 void ClearKrampusTimers(void* actor) {
-    static void* s_ksl = nullptr;
-    static void* s_clear = nullptr;
-    if (!s_ksl) s_ksl = R::FindClassDefaultObject(L"KismetSystemLibrary");
-    if (s_ksl && !s_clear) {
-        if (void* kc = R::FindClass(L"KismetSystemLibrary")) s_clear = R::FindFunction(kc, L"K2_ClearTimer");
-    }
-    if (!s_ksl || !s_clear) {
-        UE_LOGW("[EVR] K2_ClearTimer unresolved -- the krampus's timers are NOT cleared");
-        return;
-    }
     static const wchar_t* kTimers[4] = {L"timerButter", L"playerOverlap", L"tryToDespawn", L"safeTp"};
     for (const wchar_t* fn : kTimers) {
-        ue_wrap::ParamFrame f(s_clear);
-        if (!f.valid()) continue;
-        f.Set<void*>(L"Object", actor);
-        const int32_t num = static_cast<int32_t>(std::wcslen(fn)) + 1;
-        struct { const wchar_t* data; int32_t n; int32_t m; } fs{fn, num, num};
-        if (!f.SetRaw(L"FunctionName", &fs, sizeof(fs))) continue;
-        ue_wrap::Call(s_ksl, f);
+        if (!ue_wrap::kismet_timer::Clear(actor, fn)) {
+            UE_LOGW("[EVR] K2_ClearTimer unresolved -- the krampus's timers are NOT cleared");
+            return;
+        }
     }
 }
 
