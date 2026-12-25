@@ -3,6 +3,7 @@
 #include "identity_key_file.h"
 
 #include "identity_crypto.h"
+#include "coop/net/identity_key_policy.h"
 #include "coop/mod_data/legacy_note.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/paths.h"
@@ -291,42 +292,50 @@ Found Find(uint8_t priv[kPrivKeyBytes]) {
         f.target = mintTarget;
         return false;
     };
-    // This account's own file: used when it loads; an unreadable one ends TEMPORARY with nothing
-    // written (never mint over a durable key a transient error hid); a malformed or missing one
-    // gives way to a new key written to `mintTarget` (over it only when `mintTarget` is this file).
-    auto readAccountKey = [&](const std::wstring& mintTarget) {
-        switch (ReadKeyFile(account, priv, &fileBound, &readErr)) {
-        case ReadResult::Loaded:
-            if (accepted(account, mintTarget)) f.loadedFrom = account;
-            break;
-        case ReadResult::Unreadable:
-        case ReadResult::Denied:
-            UE_LOGW("peer_identity: could not read this account's key file %ls (error %lu) -- "
-                    "a TEMPORARY identity for this session, the file left untouched",
-                    account.c_str(), readErr);
-            f.minted = true;
-            f.temporary = true;
-            break;
-        case ReadResult::Malformed:
-            UE_LOGW("peer_identity: %ls is not a key file this build can read -- minting a new "
-                    "identity into %ls", account.c_str(), mintTarget.c_str());
-            f.minted = true;
-            f.target = mintTarget;
-            f.replaceOnMint = mintTarget == account;
-            break;
-        case ReadResult::Missing:
-            f.minted = true;
-            f.target = mintTarget;
-            break;
+    // Check this account's own key file first (RAW-300): a loaded account key must never be
+    // displaced by an older key appearing later in the shared mod folder.
+    uint8_t accPriv[kPrivKeyBytes]{};
+    std::string accBound;
+    unsigned long accErr = 0;
+    const ReadResult accRes = account.empty() ? ReadResult::Missing
+                                              : ReadKeyFile(account, accPriv, &accBound, &accErr);
+    auto toKeyRead = [](ReadResult r) -> KeyRead {
+        switch (r) {
+        case ReadResult::Loaded:     return KeyRead::Loaded;
+        case ReadResult::Missing:    return KeyRead::Missing;
+        case ReadResult::Denied:     return KeyRead::Denied;
+        case ReadResult::Malformed:  return KeyRead::Malformed;
+        case ReadResult::Unreadable: return KeyRead::Unreadable;
         }
+        return KeyRead::Unreadable;
     };
-    switch (ReadKeyFile(keyPath, priv, &fileBound, &readErr)) {
+    if (!account.empty() && accRes == ReadResult::Loaded) {
+        std::memcpy(priv, accPriv, kPrivKeyBytes);
+        fileBound = accBound;
+        if (accepted(account, account)) {
+            f.loadedFrom = account;
+            return f;
+        }
+        if (f.temporary) return f;
+        // Account key was foreign and set aside: return with the mint target already chosen.
+        return f;
+    }
+    if (!account.empty() && (accRes == ReadResult::Unreadable || accRes == ReadResult::Denied)) {
+        UE_LOGW("peer_identity: could not read this account's key file %ls (error %lu) -- "
+                "a TEMPORARY identity for this session, refusing to switch to the folder key",
+                account.c_str(), accErr);
+        f.minted = true;
+        f.temporary = true;
+        return f;
+    }
+    const ReadResult folderRes = ReadKeyFile(keyPath, priv, &fileBound, &readErr);
+    const KeySource source = ChooseKeySource(!account.empty(), toKeyRead(accRes), toKeyRead(folderRes));
+    switch (folderRes) {
     case ReadResult::Loaded:
         if (accepted(keyPath, keyPath)) f.loadedFrom = keyPath;
         break;
     case ReadResult::Denied:
-        // Another account's file: this account keeps its own key beside it.
-        if (account.empty()) {
+        if (source == KeySource::Temporary) {
             UE_LOGW("peer_identity: the mod folder's key file (%ls) belongs to another account and "
                     "this account's own key file cannot be named -- a TEMPORARY identity for this "
                     "session", keyPath.c_str());
@@ -337,7 +346,9 @@ Found Find(uint8_t priv[kPrivKeyBytes]) {
         UE_LOGI("peer_identity: the mod folder's key file (%ls) belongs to another account on this "
                 "PC -- using this account's own key beside it (%ls)",
                 keyPath.c_str(), account.c_str());
-        readAccountKey(account);
+        f.minted = true;
+        f.target = account;
+        f.replaceOnMint = (accRes == ReadResult::Malformed);
         break;
     case ReadResult::Unreadable:
         UE_LOGW("peer_identity: could not read the key file %ls (error %lu; a scanner holding it, "
@@ -355,8 +366,16 @@ Found Find(uint8_t priv[kPrivKeyBytes]) {
         f.replaceOnMint = true;
         break;
     case ReadResult::Missing:
-        // No folder key: an account whose owner deleted it keeps the identity it already has.
-        readAccountKey(keyPath);
+        if (source == KeySource::MintAccount) {
+            UE_LOGW("peer_identity: %ls is not a key file this build can read -- minting a new "
+                    "identity into %ls", account.c_str(), account.c_str());
+            f.minted = true;
+            f.target = account;
+            f.replaceOnMint = true;
+        } else {
+            f.minted = true;
+            f.target = keyPath;
+        }
         break;
     }
     return f;

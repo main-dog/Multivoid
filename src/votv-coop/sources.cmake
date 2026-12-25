@@ -403,6 +403,7 @@ set(VOTVCOOP_SOURCES
     src/coop/net/session_trashcarry.cpp
     src/coop/net/session_propdrive.cpp
     src/coop/net/session_start.cpp
+    src/coop/net/udp_port_probe.cpp
     src/coop/net/session_serial.cpp
     src/coop/net/session_status.cpp
     src/coop/net/session_teardown.cpp

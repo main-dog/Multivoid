@@ -343,6 +343,17 @@ public:
 
     // --- Moderation (host-only admin actions) ---
 
+    // Per-slot host-enforced voice mute flag (updated on the game thread from permission_host, read
+    // on the net thread inside StoreVoiceFrame).
+    void SetSlotVoiceMuted(int slot, bool muted) {
+        if (slot >= 1 && slot < kMaxPeers)
+            slotVoiceMuted_[slot].store(muted ? 1u : 0u, std::memory_order_release);
+    }
+    bool IsSlotVoiceMuted(int slot) const {
+        return slot >= 1 && slot < kMaxPeers &&
+               slotVoiceMuted_[slot].load(std::memory_order_acquire) != 0;
+    }
+
     // The host's ban predicate over a joiner's PROVED player id and its connection's own address
     // (empty when the path is relayed or GNS knows none), asked right after the identity proof and
     // before a seat is given; true refuses the connection as banned, and whatever it wrote into
@@ -407,7 +418,7 @@ public:
 private:
     // Topology dispatch from Start(), each branching on the role; false on any failure
     // (session_start.cpp).
-    bool StartLanDirect();  // rung 0/1: CreateListenSocketIP / ConnectByIPAddress
+    bool StartLanDirect(Refusal* why);  // rung 0/1: CreateListenSocketIP / ConnectByIPAddress
     bool StartP2P(bool relayOnly);  // rungs 1-3: signaling + CreateListenSocketP2P / Connect
 
     void NetThread();
@@ -730,6 +741,7 @@ private:
 
     // Per-slot world-ready flags (see MarkSlotWorldReady).
     std::array<std::atomic<bool>, kMaxPeers> slotWorldReady_{};
+    std::array<std::atomic<uint8_t>, kMaxPeers> slotVoiceMuted_{};
     // The receive lanes holding the receive loop paused (see SetApplyPause); reset by Start.
     ApplyPauseSet applyPause_;
     // The receive edge's refusals of a kind no client may author (client_authorship.h): the first of each value

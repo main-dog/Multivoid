@@ -188,6 +188,12 @@ HostResult HostOnPendingReliable(Session& session, int pendIdx, uint32_t hConn,
             r.reason = "peer presented no key identity";
             return r;
         }
+        if (row.remotePub == peer_identity::LocalPublicKey()) {
+            UE_LOGW("peer_admission: refusing AuthHello claiming the host's own identity key (RAW-300)");
+            r.code = EndReason::IdentityNotProved;
+            r.reason = "guest presented the host's own identity key";
+            return r;
+        }
         AuthHelloPayload hello{};
         std::memcpy(&hello, payload, sizeof(hello));
 
@@ -243,6 +249,12 @@ HostResult HostOnPendingReliable(Session& session, int pendIdx, uint32_t hConn,
         if (!RemoteKeyOf(hConn, nowPub) || nowPub != row.remotePub) {
             r.code = EndReason::IdentityChanged;
             r.reason = "peer identity changed mid-exchange";
+            return r;
+        }
+        if (nowPub == peer_identity::LocalPublicKey()) {
+            UE_LOGW("peer_admission: refusing AuthProof claiming the host's own identity key (RAW-300)");
+            r.code = EndReason::IdentityNotProved;
+            r.reason = "guest presented the host's own identity key";
             return r;
         }
         AuthProofPayload proof{};

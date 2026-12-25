@@ -202,8 +202,7 @@ bool WriteWhole(const std::wstring& path, const uint8_t* data, size_t len) {
 // ================================ host ================================
 
 bool ShareOn() {
-    static const bool on = coop::config::ResolveFlag(::coop::config_registry::rows::net_share_build);
-    return on;
+    return coop::config::ResolveFlag(::coop::config_registry::rows::net_share_build);
 }
 
 struct Peer {
@@ -312,8 +311,7 @@ std::mutex g_clientMutex;
 Client g_client;
 
 std::string Policy() {
-    static const std::string p = coop::config::ResolveEnum(::coop::config_registry::rows::net_build_updates);
-    return p;
+    return coop::config::ResolveEnum(::coop::config_registry::rows::net_build_updates);
 }
 
 std::wstring TrustFile() {
@@ -361,8 +359,10 @@ void Install(Client& c) {
     uint8_t sha[kSha] = {};
     std::vector<uint8_t> raw(c.size);
     mz_ulong got = static_cast<mz_ulong>(raw.size());
+    mz_ulong inLen = static_cast<mz_ulong>(c.buf.size());
     if (c.packed == 0 || c.buf.size() != c.packed ||
-        mz_uncompress(raw.data(), &got, c.buf.data(), static_cast<mz_ulong>(c.buf.size())) != MZ_OK || got != c.size ||
+        mz_uncompress2(raw.data(), &got, c.buf.data(), &inLen) != MZ_OK ||
+        inLen != c.packed || got != c.size ||
         !Sha256(raw.data(), raw.size(), sha) || std::memcmp(sha, c.sha, kSha) != 0) {
         Fail(c, "the file that arrived is not the build the host offered");
         return;
@@ -637,12 +637,20 @@ void ClientOnFrame(uint32_t hConn, const void* data, int len) {
         c.official = OfferIsOfficial(c);
         const bool trusted = HostTrusted(c.hostGuid);
         const bool drill = coop::config::ResolveFlag(::coop::config_registry::rows::build_update_auto);
+        const std::string policy = Policy();
+        if (policy == "off") {
+            Fail(c, "net.build_updates=off refuses builds from hosts");
+            Send(hConn, Frame(kDecline));
+            return;
+        }
         UE_LOGI("build_share: offer from host %s: b%u sha=%s, %u bytes, %s build, host %s", c.hostGuid.c_str(),
                 static_cast<unsigned>(c.hostProto), Hex(c.sha, 8).c_str(), c.size, c.official ? "an official" : "an unofficial",
                 trusted ? "trusted" : "not trusted");
-        if (c.official || trusted || drill) {
+        // For local/direct builds (no official release signature trust in scope), "ask" always waits
+        // for explicit user acceptance unless this host is already in multivoid_trusted_hosts.txt.
+        if (trusted || drill) {
             SendWant(c);
-        } else if (Policy() == "trusted") {
+        } else if (policy == "trusted") {
             Fail(c, "this host is not on your trusted list, and net.build_updates=trusted takes builds from no other");
             Send(hConn, Frame(kDecline));
         } else {
@@ -723,6 +731,8 @@ void Decline() {
     if (c.state != State::Offered) return;
     Send(c.hConn, Frame(kDecline));
     UE_LOGI("build_share: the player declined host %s's build", c.hostGuid.c_str());
+    c.buf.clear();
+    c.buf.shrink_to_fit();
     c = Client{};
 }
 

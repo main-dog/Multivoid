@@ -68,6 +68,7 @@ std::atomic<coop::net::Session*> g_session{nullptr};
 bool g_watched = false;
 int  g_applying = 0;            // inside an openLink this module called: the watch sends nothing
 bool g_saidRuleOff = false;     // the Custom Content line, once a session
+bool g_saidRemoteOff = false;   // the tv_links=0 remote-ignored line, once a session
 uint64_t g_opened = 0;
 uint64_t g_controls = 0;
 uint64_t g_lastSendMs = 0;
@@ -84,9 +85,8 @@ struct Link {
 std::vector<Link> g_parked;     // a link whose set is not in this world yet
 std::vector<Link> g_catchUp;    // a set opened mid-video: it seeks once it plays
 
-bool On() {
-    static const bool on = coop::config::ResolveFlag(::coop::config_registry::rows::tv_links);
-    return on;
+bool RemoteLinksAllowed() {
+    return coop::config::ResolveFlag(::coop::config_registry::rows::tv_links);
 }
 
 // The host's rule, replicated to every peer: players other than the host may put videos on sets and control them.
@@ -206,7 +206,7 @@ void Play(void* tv, const std::wstring& key, const std::wstring& link, const cha
 // A set was asked for a video by the game's own path (a row of its remote's list): a web address is
 // sent, a file of this player's folder is not.
 void OnOpenLinkPost(const SG::Call& call) {
-    if (g_applying > 0 || !On() || !call.locals || !TV::IsTv(call.object)) return;
+    if (g_applying > 0 || !RemoteLinksAllowed() || !call.locals || !TV::IsTv(call.object)) return;
     auto* s = Connected();
     if (!s || !MaySend(s)) return;
     std::wstring link;
@@ -227,7 +227,7 @@ void OnOpenLinkPost(const SG::Call& call) {
 
 // Enter in the search box of a set's remote: a text that is an address is a link to play.
 void OnSearchCommittedPost(const SG::Call& call) {
-    if (!On() || !call.locals || !call.object) return;
+    if (!call.locals || !call.object) return;
     static void* sFn = nullptr;
     static int32_t sTextOff = -1, sMethodOff = -1;
     if (sFn != call.function) {
@@ -251,7 +251,7 @@ void OnSearchCommittedPost(const SG::Call& call) {
 
 // The remote's play and stop buttons and its playback slider, after the game has run them on this peer's set.
 void OnRemoteControl(const SG::Call& call, uint8_t op) {
-    if (!On() || !call.object) return;
+    if (!RemoteLinksAllowed() || !call.object) return;
     void* tv = TV::RemoteSet(call.object);
     if (!tv || !TV::PlayerOf(tv)) return;
     const double at = op == N::kTvOpSeek ? TV::RemoteSliderSeconds(call.object) : TV::PlayTime(tv);
@@ -300,35 +300,37 @@ void Install(coop::net::Session* session) {
     const bool e = SG::WatchName(kRowSliderReleased, kTagSlider, nullptr, &OnSliderReleasedPost);
     if (a && b && c && d && e)
         UE_LOGI("tv_link: the television's openLink and its remote's search box, buttons and slider are watched "
-                "(links %s, tool %s)", On() ? "on" : "OFF by tv_links=0", RS::ToolPresent() ? "present" : "absent");
+                "(remote links %s, tool %s)", RemoteLinksAllowed() ? "on" : "OFF by tv_links=0",
+                RS::ToolPresent() ? "present" : "absent");
     else
         UE_LOGE("tv_link: a watch was refused (openLink %d, search box %d, play %d, stop %d, slider %d) -- that part of "
                 "a television does not cross", a ? 1 : 0, b ? 1 : 0, c ? 1 : 0, d ? 1 : 0, e ? 1 : 0);
 }
 
 bool PlayLocal(void* tv, const std::wstring& link) {
-    if (!On() || !TV::IsTv(tv) || !RS::ValidLink(link)) return false;
-    if (auto* session = Connected(); session && !MaySend(session)) {
-        UE_LOGI("tv_link: a link typed here is not played -- the host's rule keeps TV links to the host");
-        Say(l10n::T("TV: the host has turned off video links from players."));
-        return true;
-    }
+    if (!TV::IsTv(tv) || !RS::ValidLink(link)) return false;
     const std::wstring key = ue_wrap::prop::GetInteractableKeyString(tv);
-    if (!RS::Sendable(link)) {
-        UE_LOGI("tv_link: key='%ls' -- an address of %zu characters is past the wire's %d; it plays here only", key.c_str(),
-                link.size(), N::kTvLinkMax);
-        Say(l10n::T("TV: that link is too long to share, so it plays on your screen only."));
-    } else if (auto* s = Connected(); s && !key.empty() && key != L"None") {
-        Send(s, key, N::kTvOpPlay, link, 0);
-        g_lastSendMs = coop::net::NowMs();
+    const bool remoteOn = RemoteLinksAllowed();
+    if (remoteOn) {
+        if (auto* session = Connected(); session && !MaySend(session)) {
+            UE_LOGI("tv_link: a link typed here is not shared -- the host's rule keeps TV links to the host");
+            Say(l10n::T("TV: the host has turned off video links from players; playing on your screen only."));
+        } else if (!RS::Sendable(link)) {
+            UE_LOGI("tv_link: key='%ls' -- an address of %zu characters is past the wire's %d; it plays here only", key.c_str(),
+                    link.size(), N::kTvLinkMax);
+            Say(l10n::T("TV: that link is too long to share, so it plays on your screen only."));
+        } else if (auto* s = Connected(); s && !key.empty() && key != L"None") {
+            Send(s, key, N::kTvOpPlay, link, 0);
+            g_lastSendMs = coop::net::NowMs();
+        }
     }
-    UE_LOGI("tv_link: key='%ls' asked for '%ls' on this machine", key.c_str(), link.c_str());
+    UE_LOGI("tv_link: key='%ls' asked for '%ls' on this machine (shared=%d)", key.c_str(), link.c_str(), remoteOn ? 1 : 0);
     Play(tv, key, link, "typed here", /*typedHere=*/true, 0, 0);
     return true;
 }
 
 bool ControlLocal(void* tv, uint8_t op, double seconds) {
-    if (!On() || !TV::IsTv(tv) || op < N::kTvOpPause || op > N::kTvOpSeek) return false;
+    if (!RemoteLinksAllowed() || !TV::IsTv(tv) || op < N::kTvOpPause || op > N::kTvOpSeek) return false;
     auto* s = Connected();
     const std::wstring key = ue_wrap::prop::GetInteractableKeyString(tv);
     if (!s || !MaySend(s) || key.empty() || key == L"None") return false;
@@ -342,7 +344,14 @@ bool ControlLocal(void* tv, uint8_t op, double seconds) {
 }
 
 void OnLink(const coop::net::TvLinkPayload& p, uint8_t senderSlot) {
-    if (!On()) return;
+    if (!RemoteLinksAllowed()) {
+        if (!g_saidRemoteOff) {
+            g_saidRemoteOff = true;
+            UE_LOGI("tv_link: ignored remote link/control from slot %u (tv_links=0)", static_cast<unsigned>(senderSlot));
+            Say(l10n::T("TV: a remote video link was ignored (tv_links=0). Set tv_links=1 to allow remote web links."));
+        }
+        return;
+    }
     const std::wstring key = N::StringFromWireKey(p.key);
     if (key.empty() || p.posMs > kMaxPosMs) return;
     if (senderSlot != 0 && !PlayersMay()) {
@@ -414,7 +423,7 @@ void Tick() {
 
 void QueueConnectBroadcastForSlot(int slot) {
     auto* s = g_session.load(std::memory_order_acquire);
-    if (!On() || !s || s->role() != N::Role::Host) return;
+    if (!RemoteLinksAllowed() || !s || s->role() != N::Role::Host) return;
     // What each set of the host's world is playing now, read from the set: nothing is remembered between
     // sessions, and a set that has stopped has nothing to bring a joiner. This lane opens a link under the
     // address as typed for its name, so that is what a YouTube video is sent as; a row of the game's own list
@@ -440,6 +449,7 @@ void OnDisconnect() {
     g_parked.clear();
     g_catchUp.clear();
     g_saidRuleOff = false;
+    g_saidRemoteOff = false;
     g_lastSendMs = 0;
     g_lastControlMs = 0;
     g_nextStepMs = 0;

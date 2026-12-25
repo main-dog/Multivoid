@@ -27,6 +27,7 @@
 
 #include "ice_config.h"          // co-located: ICE STUN/TURN config (P2P)
 #include "signaling_client.h"    // co-located: P2P signaling transport
+#include "coop/net/udp_port_probe.h"
 #include "ue_wrap/core/log.h"
 
 #pragma warning(push)
@@ -284,7 +285,7 @@ bool Session::Start(const Config& cfg, Refusal* why) {
     // receive, the relay, the lanes, the epoch latch and the inbox drain operate on connection
     // handles regardless of how they were established.
     const bool ok = (cfg_.topology == Topology::P2P) ? StartP2P(icePolicy.relayOnly)
-                                                     : StartLanDirect();
+                                                     : StartLanDirect(why);
     if (!ok) {
         g_session.store(nullptr, std::memory_order_release);
         return false;
@@ -296,6 +297,7 @@ bool Session::Start(const Config& cfg, Refusal* why) {
     aggregateDue_.store(false);
     state_.store(ConnState::Handshaking);
     for (auto& r : rttMsBySlot_) r.store(-1, std::memory_order_relaxed);  // per-slot RTT reset
+    for (auto& m : slotVoiceMuted_) m.store(0, std::memory_order_release);
     running_.store(true);
     thread_ = std::thread(&Session::NetThread, this);
     UE_LOGI("net: session started role=%s topology=%s sendHz=%d",
@@ -308,15 +310,33 @@ bool Session::Start(const Config& cfg, Refusal* why) {
 
 // The direct IP transport: the host binds a UDP listen socket on the configured port, the
 // client dials the peer address. False on failure; Start clears the published session.
-bool Session::StartLanDirect() {
+bool Session::StartLanDirect(Refusal* why) {
     auto* sockets = SteamNetworkingSockets();
     if (cfg_.role == Role::Host) {
+        const auto probe = udp_port_probe::ProbeUdpPortFree(cfg_.port);
+        if (probe.status == udp_port_probe::PortStatus::InUse) {
+            UE_LOGE("net: UDP port %u is already in use by another program (WSA %lu) -- refusing to host on a "
+                    "conflicting port", cfg_.port, probe.wsaError);
+            if (why) {
+                why->code = EndReason::CouldNotStart;
+                why->detail = "UDP port " + std::to_string(cfg_.port) + " is already in use by another program";
+            }
+            return false;
+        }
+        if (probe.status == udp_port_probe::PortStatus::ProbeFailed) {
+            UE_LOGW("net: UDP port %u pre-flight conflict probe failed (WSA %lu) -- continuing to bind",
+                    cfg_.port, probe.wsaError);
+        }
         SteamNetworkingIPAddr addr{};
         addr.Clear();
         addr.m_port = cfg_.port;
         const HSteamListenSocket hListen = sockets->CreateListenSocketIP(addr, 0, nullptr);
         if (hListen == k_HSteamListenSocket_Invalid) {
             UE_LOGE("net: CreateListenSocketIP(port=%u) failed", cfg_.port);
+            if (why) {
+                why->code = EndReason::CouldNotStart;
+                why->detail = "could not bind UDP port " + std::to_string(cfg_.port);
+            }
             return false;
         }
         hListen_.store(hListen);
