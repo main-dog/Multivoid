@@ -27,14 +27,14 @@ namespace coop::player_profile_store {
 // metacharacters dropped.
 std::string NickForJson(const std::wstring& nick);
 
-// Keep `blob` as the newest profile of `guid`. False when it is byte-identical to the one held,
-// which costs nothing at the next cut. Held for as long as the hosted world lives -- past the
+// True for accepted profiles, including a repeat of the held bytes (no new dirty
+// state). Invalid or quarantined profiles return false. Held past the
 // player's disconnect and past the last player's, so a rejoin gets what they left with and a save
 // made after they left still cuts their last state. Loading another world to host
 // (save_transfer::SetHostSlot) drops what is held: that world is as old as its save.
 bool Put(const std::string& guid, std::vector<uint8_t> blob, const std::string& nickJson);
 
-// The newest profile of `guid`: the one held in memory, else the file (FNV-verified, falling back
+// The newest profile of `guid`: the one held in memory, else the file (FNV and codec verified, falling back
 // to the .bak of the last good file). A corrupt file never yields unverified bytes, and it is NOT
 // the same answer as no file: Absent is the first-join test, Unreadable is a returning player
 // whose profile is still on disk.

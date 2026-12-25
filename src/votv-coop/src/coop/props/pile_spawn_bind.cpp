@@ -168,22 +168,15 @@ void* BindOwnSavePile(const coop::net::PropSpawnPayload& payload,
                       int senderSlot,
                       const std::unordered_set<void*>& claimed) {
     EnsureIndex(claimed);
-    // Inline match (NOT save_time_retire_util::FindExactMatch): this path does an O(1) swap-pop CONSUME
-    // from g_pileBindIndex on a match (lines below), which the non-mutating index-return kernel cannot
-    // model; keep it inline. The 1cm + ambiguous(>1)->skip policy is the same as the shared kernel.
-    constexpr float kBindR2Cm = coop::save_time_retire_util::kExactMatchR2Cm;  // 1 cm^2 -- bit-exact twin
     const bool wantClump = ue_wrap::prop::IsClumpClassName(classW);
-    int matchCount = 0, matchIdx = -1;
-    for (int i = 0; i < static_cast<int>(g_pileBindIndex.size()); ++i) {
-        const auto& c = g_pileBindIndex[i];
-        if (c.isClump != wantClump) continue;                  // a native of the row's own form only
-        const float dx = c.x - matchPos.X, dy = c.y - matchPos.Y, dz = c.z - matchPos.Z;
-        if (dx * dx + dy * dy + dz * dz > kBindR2Cm) continue;
-        if (c.chipType != payload.chipType) continue;          // same trash variant only
-        if (!R::IsLiveByIndex(c.actor, c.idx)) continue;       // bracket-long raw ptr: no deref first
-        ++matchCount;
-        matchIdx = i;
-    }
+    const auto match = coop::save_time_retire_util::MatchPosition(
+        g_pileBindIndex, matchPos.X, matchPos.Y, matchPos.Z, isSaveTimeKey,
+        [&](int, const PileBindCandidate& c) {
+            return c.isClump == wantClump && c.chipType == payload.chipType &&
+                   !claimed.count(c.actor) && R::IsLiveByIndex(c.actor, c.idx) &&
+                   !coop::prop_element_tracker::IsBoundMirrorNative(c.actor);
+        });
+    const int matchCount = match.count, matchIdx = match.index;
     // Every way of leaving here without a binding arms the order owner, when the expression
     // carries a save-time key. The caller cannot tell the misses apart and says so in its own
     // comment, and an unarmed one leaves the eid with no actor for the rest of the session: the

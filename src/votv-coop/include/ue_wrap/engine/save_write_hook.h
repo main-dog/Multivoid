@@ -48,4 +48,9 @@ void SetGate(Gate gate);
 inline constexpr int kMaxWritten = 4;
 bool AddWritten(Written written);
 
+// Observer for a cancelled or unsuccessful world-container write. Kept
+// separate so failure never triggers a profile cut or other post-save work.
+using Failed = void (*)(const Write& write);
+void SetFailed(Failed failed);
+
 }  // namespace ue_wrap::save_write_hook

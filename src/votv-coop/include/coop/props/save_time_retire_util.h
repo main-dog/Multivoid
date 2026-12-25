@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "coop/props/save_position_match.h"
+
 #include "coop/props/prop_echo_suppress.h"    // MarkIncomingDestroy (the silencer)
 #include "coop/props/prop_element_tracker.h"  // UnmarkKnownKeyedProp
 #include "ue_wrap/engine/engine.h"             // DestroyActor
@@ -26,12 +28,7 @@
 
 namespace coop::save_time_retire_util {
 
-// 1 cm^2 -- exact. The save round-trip is bit-for-bit: both peers loaded the
-// SAME transferred save, so a save-loaded actor sits at the host's captured
-// save-time position to <1cm. Position uniqueness (no two forms share a save
-// position to <1cm) makes the match unambiguous in practice; the ambiguous->
-// skip guard below keeps it FAIL-SAFE if two ever sat <1cm apart.
-constexpr float kExactMatchR2Cm = 1.0f;
+// See save_position_match.h for the shared 1 cm threshold.
 
 // Silence the destroy seam, then destroy. Game-thread only.
 //
@@ -71,25 +68,10 @@ template <typename Cand, typename SecondaryMatch>
 int FindExactMatch(const std::vector<Cand>& cands,
                    const std::vector<bool>& consumed,
                    const ue_wrap::FVector& key,
-                   SecondaryMatch secondaryOk) {
-    int matchCount = 0, matchIdx = -1;
-    for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
-        if (consumed[i]) continue;
-        // Distance FIRST -- three flops reject nearly every candidate -- and secondaryOk only for
-        // the few within 1 cm: the predicate may be O(k), the hostPos-phase exclusion scanning the
-        // free-savePos list, and running it per candidate made the two-phase re-bind's worst case
-        // candidates x entries x list size. Both call-site predicates are pure, so the order does
-        // not matter.
-        const float dx = cands[i].x - key.X;
-        const float dy = cands[i].y - key.Y;
-        const float dz = cands[i].z - key.Z;
-        if (dx * dx + dy * dy + dz * dz > kExactMatchR2Cm) continue;
-        if (!secondaryOk(cands[i])) continue;
-        if (!ue_wrap::reflection::IsLiveByIndex(cands[i].actor, cands[i].idx)) continue;
-        ++matchCount;
-        matchIdx = i;
-    }
-    return (matchCount == 1) ? matchIdx : -1;
+                   SecondaryMatch secondaryOk, bool bindingBySaveKey = false) {
+    return MatchPosition(cands, key.X, key.Y, key.Z, bindingBySaveKey, [&](int i, const Cand& c) {
+        return !consumed[i] && secondaryOk(c) && ue_wrap::reflection::IsLiveByIndex(c.actor, c.idx);
+    }).index;
 }
 
 }  // namespace coop::save_time_retire_util

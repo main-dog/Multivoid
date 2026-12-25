@@ -210,14 +210,7 @@ int SweepReconcileSaveTimeTwins() {
     int confirmedRetired = 0, held = 0, lateBound = 0;
     for (auto& [eid, p] : g_pendingSaveTimeTwin) {
         const ue_wrap::FVector key{p.x, p.y, p.z};
-        int idx = coop::save_time_retire_util::FindExactMatch(
-            natives, consumedFlags, key,
-            [&p](const LiveNative& nv) {
-                // A host-vacate twin is whatever stale copy sits at the vacated key, of either form;
-                // any other key names a native of one form.
-                if (!p.hostVacate && nv.isClump != p.wantClump) return false;
-                return p.chipType == kAnyChipType || nv.chipType == p.chipType;
-            });
+
         // The element's current binding, checked with IsLiveByIndex, never raw IsLive: an
         // element-held pointer may be freed memory after a purge, and IsLive on freed memory
         // misreads.
@@ -251,6 +244,14 @@ int SweepReconcileSaveTimeTwins() {
         // it. An event twin still needs the positive move evidence.
         const bool confirmed = p.hostVacate ? (bound != nullptr)
                                             : (bound && boundD2 > kTwinMovedThresholdCm2);
+        // Only adoption can use an exact saved coordinate to break a tie.
+        // Vacates and retirements keep their strict ambiguity guard.
+        const int idx = coop::save_time_retire_util::FindExactMatch(
+            natives, consumedFlags, key,
+            [&p](const LiveNative& nv) {
+                if (!p.hostVacate && nv.isClump != p.wantClump) return false;
+                return p.chipType == kAnyChipType || nv.chipType == p.chipType;
+            }, !bound && !p.hostVacate && p.chipType != kAnyChipType);
         // A dead premise: an event twin whose eid is bound at the twin key can never confirm (the
         // host put the pile back, or the move never took). Dropped now rather than burning
         // kMaxTwinPasses of walk and log.

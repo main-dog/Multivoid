@@ -29,7 +29,7 @@
 #include "coop/save/join_window_baseline.h"  // the capture instant's baselines and their flush
 #include "coop/save/save_folder_pack.h"
 #include "coop/save/save_guard.h"
-#include "coop/save/save_indicator_suppress.h"  // detect the SAVED HUD across the join scratch save
+#include "coop/save/save_indicator_suppress.h"  // scope the join scratch animation guard
 #include "coop/save/save_scratch.h"  // where the joiner's copy and the host's capture live
 #include "coop/save/slot_file_read.h"  // the torn-read guard and the stream's CRC
 #include "coop/world/area_travel_sync.h"  // HostTravelInFlight
@@ -368,16 +368,15 @@ void CaptureAndBegin_(int peerSlot, HostStream& hs) {
     // NPC) is captured in its live state, so the joiner's loadObjects builds a correct world and
     // the reconcile has nothing to fix. The host's own save folder is never named or written. On the game
     // thread (net_pump::Tick asserts it), so the save UFunctions are legal; the scratch folder is
-    // read synchronously, then deleted. The bracket around the capture DETECTS the native SAVED
-    // HUD rather than suppressing it -- nothing suppresses it yet: the bracket spans the
-    // synchronous capture, and a manual save uses a BP path the mod never calls, so a fire inside
-    // it belongs to the join save.
+    // read synchronously, then deleted. Silence only the animation scheduled during capture.
     coop::dev::host_settle_drill::NoteCapture();  // [dev] the real settle conditions at the capture (a no-op when off)
-    coop::save_indicator_suppress::Begin();
     std::wstring area;  // the area the host stands in, empty outside one
-    const bool captured = ue_wrap::save_capture::CaptureLiveWorldToFolder(
-        coop::save_scratch::FolderName(kHostXferFolder), area);
-    coop::save_indicator_suppress::End();
+    bool captured;
+    {
+        coop::save_indicator_suppress::CaptureScope guard;
+        captured = ue_wrap::save_capture::CaptureLiveWorldToFolder(
+            coop::save_scratch::FolderName(kHostXferFolder), area);
+    }
     if (captured) {
         const fs::path scratch = coop::save_scratch::Dir(kHostXferFolder);
         std::vector<uint8_t> bytes;

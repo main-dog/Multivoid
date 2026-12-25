@@ -58,7 +58,7 @@ uint32_t& CountOf(coop::net::WorldSaveOutcome o, uint32_t& ok, uint32_t& failed,
 const char* VerdictOf(coop::net::WorldSaveOutcome o) {
     using coop::net::WorldSaveOutcome;
     return o == WorldSaveOutcome::Saved   ? "took"
-         : o == WorldSaveOutcome::Unknown ? "was written, but an event could not be ruled out"
+         : o == WorldSaveOutcome::Unknown ? "was not confirmed"
                                           : "did not take: an event is running";
 }
 
@@ -79,11 +79,16 @@ void Report(coop::net::Session& s, coop::net::WorldSaveOutcome outcome) {
 // HOST: the engine wrote the world's container. Only THE world counts -- the live save object, in a save of the
 // game's own: the join capture writes it to a scratch save, and the save-slot menu writes save objects of its
 // own; neither is the hosted world saved.
-void OnWorldSaveWritten(const ue_wrap::save_write_hook::Write& write) {
+void OnWorldSaveResult(const ue_wrap::save_write_hook::Write& write, bool written) {
     auto* s = g_session.load(std::memory_order_acquire);
     if (!s || !s->connected() || s->role() != coop::net::Role::Host) return;
     if (coop::save_scratch::IsScratch(write.folder)) return;
-    if (write.object != ue_wrap::inventory::ResolveSaveSlot()) return;
+    if (!write.world || !write.object || write.object != ue_wrap::inventory::ResolveSaveSlot()) return;
+    if (!written) {
+        UE_LOGW("save_notice: host world write cancelled or failed");
+        Report(*s, coop::net::WorldSaveOutcome::Unknown);
+        return;
+    }
     // The write is the tail of the game's save, in the same call as its world gather, which skips while the game
     // counts an event as running: the slot is then written with the world as the last gather left it, and the
     // host sees the game's error. An event state that cannot be read is neither "saved" nor an event: it is its own
@@ -98,40 +103,46 @@ void OnWorldSaveWritten(const ue_wrap::save_write_hook::Write& write) {
                                            : coop::net::WorldSaveOutcome::Saved);
 }
 
+void OnWorldSaveWritten(const ue_wrap::save_write_hook::Write& w) { OnWorldSaveResult(w, true); }
+void OnWorldSaveFailed(const ue_wrap::save_write_hook::Write& w) { OnWorldSaveResult(w, false); }
+
 // The tests the game's save runs before its event test, in its order (the `save` entry of mainGamemode_C's
 // ubergraph with bypassEvent false): dreaming returns silently, the Custom mode shows "invalid mode", a player not walking
 // shows "Cannot save in mid air", and only then is the event asked. Null when none of them refuses; else why, so the
 // event is blamed only when it is the test that refuses. A test that cannot be read is not a pass.
-const char* EarlierRefusal() {
+const char* EarlierRefusal(bool& readable) {
+    readable = false;
     float dreaming = 0.f;
-    if (!ue_wrap::vitals::Read(ue_wrap::vitals::Field::Dreaming, &dreaming)) return "dreaming could not be read";
-    if (dreaming != 0.f) return "dreaming";
+    if (!ue_wrap::vitals::Read(ue_wrap::vitals::Field::Dreaming, &dreaming)) return nullptr;
+    if (dreaming != 0.f) { readable = true; return "dreaming"; }
     const int mode = ue_wrap::game_mode::ReadLocal();
-    if (mode < 0) return "the game mode could not be read";
-    if (mode == ue_wrap::game_mode::kCustom) return "invalid mode";
+    if (mode < 0) return nullptr;
+    if (mode == ue_wrap::game_mode::kCustom) { readable = true; return "invalid mode"; }
     bool walking = false;
     if (!ue_wrap::puppet::ReadCharacterIsWalking(coop::players::Registry::Get().Local(), walking))
-        return "the player's movement mode could not be read";
+        return nullptr;
+    readable = true;
     return walking ? nullptr : "mid air";
 }
 
 // HOST: the game's save was called, by a press or by its autosave. Unless told to bypass the event, it shows its
-// error and returns without a write while an event is running, so the write above never hears this attempt. Only
-// the event's refusal is reported: an earlier test that refuses means no save began and the game shows the host
-// its own error, so nothing is sent (said here, once per call).
+// error and returns without a write on refusal. Do not infer a denial from a missing read.
 sg::Verdict OnSavePre(const sg::Call& c) {
     auto* s = g_session.load(std::memory_order_acquire);
     if (!s || !s->connected() || s->role() != coop::net::Role::Host) return sg::Verdict::Run;
     static R::ParamOffset sBypass{L"bypassEvent"};
     const int32_t off = sBypass.Of(c.function);
+    if (off < 0 || !c.locals) return sg::Verdict::Run;
     bool bypass = false;
-    if (off >= 0 && c.locals) std::memcpy(&bypass, c.locals + off, sizeof(bypass));
+    std::memcpy(&bypass, c.locals + off, sizeof(bypass));
     if (bypass) return sg::Verdict::Run;
-    if (const char* why = EarlierRefusal()) {
-        UE_LOGI("save_notice: a save call refused before the event test (%s) -- nothing sent", why);
+    bool readable = false;
+    if (const char* why = EarlierRefusal(readable)) {
+        UE_LOGI("save_notice: save refused before the event test (%s)", why);
+        Report(*s, coop::net::WorldSaveOutcome::Unknown);
         return sg::Verdict::Run;
     }
-    if (ue_wrap::save_capture::GameEventState() == ue_wrap::save_capture::EventState::On)
+    if (readable && ue_wrap::save_capture::GameEventState() == ue_wrap::save_capture::EventState::On)
         Report(*s, coop::net::WorldSaveOutcome::EventRunning);
     return sg::Verdict::Run;
 }
@@ -141,6 +152,7 @@ sg::Verdict OnSavePre(const sg::Call& c) {
 void Install(coop::net::Session* session) {
     g_session.store(session, std::memory_order_release);
     if (!g_subscribed) g_subscribed = ue_wrap::save_write_hook::AddWritten(&OnWorldSaveWritten);
+    ue_wrap::save_write_hook::SetFailed(&OnWorldSaveFailed);
     if (g_reg == Reg::Pending)
         g_reg = sg::WatchName(kRowSave, kTag, &OnSavePre, nullptr) ? Reg::Registered : Reg::Refused;
 }

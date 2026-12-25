@@ -111,7 +111,7 @@ bool Deserialize(const std::vector<uint8_t>& b, Profile& p) {
     size_t o = 0;
     uint8_t ver;
     if (!W::RdU8(b, o, ver)) return false;
-    if (ver == kVersionPlain) return ParseBody(b, o, p);
+    if (ver == kVersionPlain) return b.size() - o <= kMaxBodyBytes && ParseBody(b, o, p);
     if (ver != kVersion) return false;
     uint32_t rawLen;
     if (!W::RdU32(b, o, rawLen) || rawLen > kMaxBodyBytes) return false;
@@ -121,13 +121,16 @@ bool Deserialize(const std::vector<uint8_t>& b, Profile& p) {
     if (packed == 0 || static_cast<uint64_t>(rawLen) > static_cast<uint64_t>(packed) * 1032u + 64u) return false;
     std::vector<uint8_t> body(rawLen);
     mz_ulong outLen = rawLen;
-    if (mz_uncompress(body.data(), &outLen, b.data() + o, static_cast<mz_ulong>(packed)) != MZ_OK || outLen != rawLen)
+    mz_ulong consumed = static_cast<mz_ulong>(packed);
+    if (mz_uncompress2(body.data(), &outLen, b.data() + o, &consumed) != MZ_OK ||
+        outLen != rawLen || consumed != packed)
         return false;
     return ParseBody(body, 0, p);
 }
 
 std::vector<std::vector<uint8_t>> SplitParts(const std::vector<uint8_t>& blob, size_t maxPart, uint16_t group) {
     std::vector<std::vector<uint8_t>> parts;
+    if (blob.empty()) return parts;
     if (blob.size() <= maxPart) {
         parts.push_back(blob);
         return parts;
@@ -135,7 +138,19 @@ std::vector<std::vector<uint8_t>> SplitParts(const std::vector<uint8_t>& blob, s
     if (maxPart <= kPartHeader) return parts;
     const size_t per = maxPart - kPartHeader;
     const size_t count = (blob.size() + per - 1) / per;
-    if (count > kMaxParts) return parts;
+    if (count > kMaxParts) {
+        // A v4 file may exceed the transport budget as plain bytes. Repack for
+        // this transfer only. Never recurse on the plain compression fallback.
+        if (blob.front() == kVersionPlain) {
+            Profile legacy;
+            if (Deserialize(blob, legacy)) {
+                auto packed = Serialize(legacy);
+                if (!packed.empty() && packed.front() == kVersion)
+                    return SplitParts(packed, maxPart, group);
+            }
+        }
+        return parts;
+    }
     for (size_t i = 0; i < count; ++i) {
         const size_t from = i * per;
         const size_t take = blob.size() - from < per ? blob.size() - from : per;
@@ -159,13 +174,15 @@ void PartJoiner::ClearSlot(uint8_t slot) {
 
 bool PartJoiner::Feed(uint8_t slot, std::vector<uint8_t>& blob, std::vector<uint8_t>& out) {
     if (blob.empty() || blob[0] != kPartMarker) {
+        ClearSlot(slot);  // a newer standalone profile supersedes an incomplete group
+        if (blob.empty()) return false;
         out = std::move(blob);
         return true;
     }
     size_t o = 1;
     uint16_t id = 0;
     uint8_t idx = 0, count = 0;
-    if (blob.size() < kPartHeader || !W::RdU16(blob, o, id) || !W::RdU8(blob, o, idx) || !W::RdU8(blob, o, count) ||
+    if (blob.size() <= kPartHeader || !W::RdU16(blob, o, id) || !W::RdU8(blob, o, idx) || !W::RdU8(blob, o, count) ||
         count < 2 || count > kMaxParts || idx >= count) {
         ClearSlot(slot);
         return false;

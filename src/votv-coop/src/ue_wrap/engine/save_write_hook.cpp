@@ -63,6 +63,7 @@ enum class Kind { Other, World, Companion };
 
 std::atomic<Gate>    g_gate{nullptr};
 std::atomic<Written> g_written[kMaxWritten] = {};
+std::atomic<Failed> g_failed{nullptr};
 
 save_folder::SaveFrame g_frame;  // where the parameters sit; set before the hook is armed
 
@@ -138,8 +139,21 @@ void Notify(const uint8_t* parms) {
         if (const Written w = g_written[i].load(std::memory_order_acquire)) NotifyOneSEH(w, i, write);
 }
 
+void NotifyFailed(const uint8_t* parms) {
+    if (const Failed f = g_failed.load(std::memory_order_acquire)) {
+        __try {
+            if (KindOf(*reinterpret_cast<void* const*>(parms + g_frame.object)) == Kind::World)
+                f(ReadWrite(parms, Kind::World));
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            LogSeamFault("failed", GetExceptionCode());
+        }
+    }
+}
+
 script_gate::Verdict OnPre(void* /*context*/, void* /*source*/, const uint8_t* parms) {
-    return DecideSEH(parms) ? script_gate::Verdict::Run : script_gate::Verdict::Cancel;
+    if (DecideSEH(parms)) return script_gate::Verdict::Run;
+    NotifyFailed(parms);  // cancellation skips the native done callback
+    return script_gate::Verdict::Cancel;
 }
 
 // The engine's answer is the function's bool. A write that reported failure left the file as it was,
@@ -153,6 +167,7 @@ void OnDone(void* /*context*/, void* /*source*/, const uint8_t* parms, const voi
     UE_LOGI("save_write_hook: %ls%ls %ls in '%ls' (%ls)", write.slot, write.extension, ok ? L"written" : L"FAILED",
             write.folder, write.world ? L"the world container" : L"a companion file");
     if (ok && write.world) Notify(parms);
+    if (!ok && write.world) NotifyFailed(parms);
 }
 
 }  // namespace
@@ -191,6 +206,7 @@ bool Install() {
 }
 
 void SetGate(Gate gate) { g_gate.store(gate, std::memory_order_release); }
+void SetFailed(Failed failed) { g_failed.store(failed, std::memory_order_release); }
 
 bool AddWritten(Written written) {
     if (!written) return false;

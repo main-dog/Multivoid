@@ -91,6 +91,10 @@ msgid "%1$s changed skin to %2$s"
 msgstr "[[%1$s changed skin to %2$s]]"
 
 #, c-format
+msgid "%1$s could not confirm the game was saved"
+msgstr "[[%1$s could not confirm the game was saved]]"
+
+#, c-format
 msgid "%1$s could not order: an item was not in the host's store"
 msgstr "[[%1$s could not order: an item was not in the host's store]]"
 
@@ -173,10 +177,6 @@ msgstr "[[%1$s removed %2$d points]]"
 #, c-format
 msgid "%1$s saved the game"
 msgstr "[[%1$s saved the game]]"
-
-#, c-format
-msgid "%1$s saved the game, but the save may not have taken"
-msgstr "[[%1$s saved the game, but the save may not have taken]]"
 
 #, c-format
 msgid "%1$s sold it for %2$lld point (the host's price)"

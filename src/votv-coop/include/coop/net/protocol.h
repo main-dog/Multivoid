@@ -2172,7 +2172,7 @@ static_assert(sizeof(PropSyncAnswerPayload) <= 256 - 20 - 8,
 enum class WorldSaveOutcome : uint8_t {
     Saved = 1,          // the world was gathered and written
     EventRunning = 2,   // an event was running: the game refused the save, or wrote the slot without the world
-    Unknown = 3,        // the slot was written, but whether an event was running could not be read
+    Unknown = 3,        // no confirmation (refusal, failed write or unknown event state)
 };
 
 // The host saved the world or tried to (WorldSaved): the host's count of its save attempts this session, for the

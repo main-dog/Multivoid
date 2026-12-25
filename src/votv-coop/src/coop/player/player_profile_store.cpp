@@ -3,6 +3,7 @@
 #include "coop/player/player_profile_store.h"
 
 #include "coop/atomic_file/atomic_file.h"
+#include "coop/items/inventory_wire.h"
 #include "coop/mod_data/legacy_note.h"
 #include "coop/net/blob_chunks.h"  // Fnv64, the file's integrity hash
 #include "coop/save/save_transfer.h"  // HostSlot, the world the profiles belong to
@@ -154,9 +155,14 @@ bool JsonStr(const std::string& doc, const char* key, std::string& out) {
     return true;
 }
 
-// Parse one stored file into `outBlob`. Defensive against a hand edit: requires the magic, a
-// parseable hex blob and a matching FNV. False on any failure (the caller tries the .bak); never
-// throws, never returns unverified bytes.
+bool IsStorable(const std::vector<uint8_t>& blob) {
+    // Empty records are exclusively a host-to-guest first-join instruction.
+    coop::player_profile::Profile decoded;
+    return coop::inventory_wire::Deserialize(blob, decoded) && !decoded.record.empty();
+}
+
+// Check both the file and the profile it contains before returning it or
+// promoting it to a backup. A valid checksum alone cannot prove readability.
 bool ParseBlobFile(const fs::path& file, std::vector<uint8_t>& outBlob, std::string* verified = nullptr) {
     std::error_code ec;
     if (file.empty() || !fs::exists(file, ec)) return false;
@@ -181,6 +187,10 @@ bool ParseBlobFile(const fs::path& file, std::vector<uint8_t>& outBlob, std::str
     if (fnvHex != want) {
         UE_LOGW("player_profile: '%ls' FNV mismatch (have %s, stored %s) -- corrupt/tampered",
                 file.c_str(), want, fnvHex.c_str());
+        return false;
+    }
+    if (!IsStorable(blob)) {
+        UE_LOGW("player_profile: '%ls' invalid profile despite matching checksum", file.c_str());
         return false;
     }
     outBlob = std::move(blob);
@@ -355,8 +365,13 @@ bool Put(const std::string& guid, std::vector<uint8_t> blob, const std::string& 
     DropHeldOfAnotherWorld();
     if (g_quarantined.count(guid)) return false;
     const uint64_t hash = coop::blob_chunks::Fnv64(blob);
+    auto it = g_held.find(guid);
+    if (it != g_held.end() && it->second.hash == hash && it->second.blob == blob) return true;
+    if (!IsStorable(blob)) {
+        UE_LOGW("player_profile: rejected invalid incoming profile (%zu bytes)", blob.size());
+        return false;
+    }
     Held& h = g_held[guid];
-    if (h.hash == hash && h.blob == blob) return false;
     h.blob = std::move(blob);
     h.nick = nickJson;
     h.hash = hash;

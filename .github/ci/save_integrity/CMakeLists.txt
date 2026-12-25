@@ -1,16 +1,45 @@
 cmake_minimum_required(VERSION 3.20)
-project(save_integrity LANGUAGES CXX)
+project(save_integrity LANGUAGES C CXX)
 set(mod "${CMAKE_CURRENT_LIST_DIR}/../../../src/votv-coop")
+add_library(miniz_save STATIC "${mod}/third_party/miniz/miniz.c")
+target_include_directories(miniz_save PUBLIC "${mod}/third_party/miniz")
+target_compile_definitions(miniz_save PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 add_executable(save_integrity test.cpp
+    "${mod}/src/coop/items/inventory_wire.cpp"
+    "${mod}/src/coop/items/inventory_wire_selftest.cpp"
+    "${mod}/src/coop/net/blob_chunks.cpp"
+    "${mod}/src/coop/items/save_record_wire.cpp"
     "${mod}/src/coop/player/player_profile_store.cpp"
     "${mod}/src/coop/save/save_guard.cpp"
     "${mod}/src/coop/text/utf8_codec.cpp"
     "${mod}/src/coop/atomic_file/atomic_file.cpp")
 target_compile_features(save_integrity PRIVATE cxx_std_20)
+target_link_libraries(save_integrity PRIVATE miniz_save)
 target_compile_options(save_integrity PRIVATE /utf-8 /EHsc)
 target_compile_definitions(save_integrity PRIVATE NOMINMAX)
-target_include_directories(save_integrity PRIVATE "${mod}/include")
+target_include_directories(save_integrity PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../blob_chunks/stubs" "${mod}/include")
 enable_testing()
-foreach(test backup partial named-slot profile locked-primary locked-backup collision recovery reuse)
+add_executable(save_feedback feedback.cpp
+    "${mod}/src/coop/save/save_notice.cpp"
+    "${mod}/src/coop/save/save_indicator_suppress.cpp")
+target_compile_features(save_feedback PRIVATE cxx_std_20)
+target_compile_options(save_feedback PRIVATE /utf-8 /EHsc)
+target_compile_definitions(save_feedback PRIVATE NOMINMAX)
+target_include_directories(save_feedback PRIVATE "${CMAKE_CURRENT_LIST_DIR}/stubs" "${mod}/include")
+foreach(name keyless-reload keyless-ambiguous capture-animation capture-hint save-result save-denial save-scratch)
+    add_test(NAME ${name} COMMAND save_feedback ${name})
+endforeach()
+add_executable(send_rate_test send_rate_test.cpp
+    "${mod}/src/coop/net/send_rate_control.cpp")
+target_compile_features(send_rate_test PRIVATE cxx_std_20)
+target_compile_options(send_rate_test PRIVATE /utf-8 /EHsc)
+target_compile_definitions(send_rate_test PRIVATE NOMINMAX)
+target_include_directories(send_rate_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/stubs" "${mod}/include")
+add_test(NAME send-rate COMMAND send_rate_test)
+foreach(test backup partial named-slot profile locked-primary locked-backup collision recovery reuse
+             join-main join-caves join-cross-map join-travel join-invalid join-at-host
+             travel-refusal travel-clip travel-change
+             profile-tree profile-identity profile-bad-wire profile-invalid-disk profile-restart profile-large-v4
+             inventory-selftest)
     add_test(NAME ${test} COMMAND save_integrity ${test})
 endforeach()

@@ -108,6 +108,11 @@ msgstr ""
 
 #: src/coop/comms/peer_action_feed.cpp
 #, c-format
+msgid "%1$s could not confirm the game was saved"
+msgstr ""
+
+#: src/coop/comms/peer_action_feed.cpp
+#, c-format
 msgid "%1$s could not order: an item was not in the host's store"
 msgstr ""
 
@@ -209,11 +214,6 @@ msgstr ""
 #: src/coop/comms/peer_action_feed.cpp
 #, c-format
 msgid "%1$s saved the game"
-msgstr ""
-
-#: src/coop/comms/peer_action_feed.cpp
-#, c-format
-msgid "%1$s saved the game, but the save may not have taken"
 msgstr ""
 
 #: src/coop/comms/peer_action_feed.cpp

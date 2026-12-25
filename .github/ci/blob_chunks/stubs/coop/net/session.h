@@ -2,6 +2,7 @@
 #pragma once
 
 #include "coop/net/protocol.h"
+#include "coop/net/session_config.h"
 
 #include <cstring>
 #include <vector>
@@ -10,6 +11,7 @@ namespace coop::net {
 
 class Session {
 public:
+    struct ReliableMessage; // referenced by player_handshake.h in the profile replay tests
     bool refuseSend = false;
     int lastSlot = -1;
     std::vector<BlobChunkPayload> sent;
