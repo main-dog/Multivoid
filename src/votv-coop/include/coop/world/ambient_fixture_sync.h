@@ -54,4 +54,7 @@ Counters Read();
 // A client's copies go, for the world it stays in.
 void OnDisconnect();
 
+// Clear stale per-world fixture caches across an area travel (session stays live).
+void OnWorldChange();
+
 }  // namespace coop::ambient_fixture_sync

@@ -598,6 +598,7 @@ void DrainChunk() {
 // this prop in its own in-flight drain dedupes it in RegisterPropMirror. `s` is host-validated and
 // `actor` live, by the caller. kindTag is a log prefix.
 static void BroadcastIncrementalPropSpawn_(coop::net::Session* s, void* actor, const char* kindTag) {
+    if (!s->AnyWorldReadyPeer()) return;
     // The eid was minted by the seed walk that yielded this actor.
     const coop::element::ElementId eid = PT::GetPropElementIdForActor(actor);
     coop::net::PropSpawnPayload p{};

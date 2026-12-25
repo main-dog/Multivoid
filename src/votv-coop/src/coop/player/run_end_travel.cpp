@@ -18,6 +18,9 @@
 #include "coop/comms/chat_feed.h"
 #include "coop/config/config.h"
 #include "coop/config/config_registry.h"
+#include "coop/element/mirror_managers.h"
+#include "coop/element/npc.h"
+#include "coop/element/registry.h"
 #include "coop/net/session.h"
 #include "coop/player/death_revive.h"
 #include "coop/player/players_registry.h"
@@ -128,6 +131,14 @@ void RefuseSubLevelTravel(const R::FName& level, void* author) {
     const int32_t tripIdx = trip ? R::InternalIndexOf(trip) : -1;
     ue_wrap::game_thread::Post([say, trip, tripIdx] {
         if (trip && R::IsLiveByIndex(trip, tripIdx) && IsTripAuthor(trip)) {
+            const auto eid = coop::element::Registry::Get().EidForActor(trip);
+            if (eid != coop::element::kInvalidId) {
+                if (auto* m = coop::element::NpcMirrors().Get(eid); m && m->IsMirror()) {
+                    auto drained = coop::element::NpcMirrors().Take(eid);
+                    UE_LOGI("run_end_travel: unlinked NPC mirror eid=%u before destroying %ls",
+                            static_cast<unsigned>(eid), R::ClassNameOf(trip).c_str());
+                }
+            }
             const bool ended = ue_wrap::component_calls::CallParamlessNamed(trip, L"K2_DestroyActor");
             UE_LOGI("run_end_travel: the %ls that came for the player ended with its trip ok=%d",
                     R::ClassNameOf(trip).c_str(), ended ? 1 : 0);
@@ -224,11 +235,11 @@ sg::Verdict OnLoadLevelPre(const sg::Call& call) {
         if (coop::area_travel_sync::IsAuthorizedTravel(levelStr)) {
             return sg::Verdict::Run;
         }
-        // Uncoordinated / disallowed sub-level travels (e.g. sl_woid, sl_goop, backrooms) end the
-        // session in a single-world co-op game: refuse while running in Gameplay so both host and
-        // clients stay connected (VOTV-MP/Multivoid#380).
+        // Uncoordinated / disallowed sub-level travels (including unauthorized loadLevel("untitled_1")
+        // from sl_caves) end the session in a single-world co-op game: refuse while running in Gameplay
+        // so both host and clients stay connected (VOTV-MP/Multivoid#380).
         coop::net::Session* s = g_session.load(std::memory_order_acquire);
-        if (s && s->running() && !R::NameEquals(level, kMainMap) &&
+        if (s && s->running() &&
             ue_wrap::world_identity::CurrentWorldKind() == ue_wrap::world_identity::WorldKind::Gameplay) {
             RefuseSubLevelTravel(level, author);
             return sg::Verdict::Cancel;

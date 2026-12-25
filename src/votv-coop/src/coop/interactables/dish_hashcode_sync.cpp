@@ -13,6 +13,7 @@
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/script_gate.h"
 #include "ue_wrap/desk/dish.h"
+#include "ue_wrap/engine/world_identity.h"
 #include "ue_wrap/facts/function_row.h"
 
 #include <atomic>
@@ -124,6 +125,7 @@ bool AnyWorldReady(coop::net::Session* s) {
 
 // A joiner's whole set. False leaves it owed, retried a second later.
 bool SendSetTo(coop::net::Session* s, int slot) {
+    if (D::Count() == 0 && ue_wrap::world_identity::IsInCavesWorld()) return true;
     std::vector<uint8_t> blob;
     int rows = 0;
     if (!Encode(AllDishes(), blob, rows) ||

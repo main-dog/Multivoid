@@ -30,6 +30,9 @@ bool LoadStorySave(const wchar_t* folderName, int forceGameMode = -1);
 // thread.
 void ResetCachedSave();
 
+// The area name of the save currently loaded/being loaded ("main", "caves", etc.). Game thread.
+std::wstring LoadingSaveArea();
+
 // A fresh New Game in `gameMode` (an enum_gamemode ordinal): LoadStorySave with a blank saveSlot_C
 // and save_metadata_C (CreateSaveGameObject) registered under no slot name, so the game's own save
 // never writes it; a fresh client world holds only level-default props, so the host's snapshot

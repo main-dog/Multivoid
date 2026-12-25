@@ -30,6 +30,7 @@
 #include "coop/dev/rack_birth_drill.h"  // [dev] a rack born holding rows reaches the client, which sends no op
 #include "coop/dev/b023_drill.h"        // [dev] B02.3 deflate/disc-CDO/dronesack verification drill
 #include "coop/dev/b024_drill.h"        // [dev] B02.4 burst acts and openContainer glue drill
+#include "coop/dev/b05_drill.h"         // [dev] B05.1-B05.5 synced caves drills
 #include "coop/dev/burn_revive_drill.h"  // [dev] a client who dies burning is revived with no fire
 #include "coop/dev/cremator_probe.h"  // [dev] the cremator's own burn on the local player
 #include "coop/dev/drone_call_drill.h"  // [dev] a client's console press flies the host's drone
@@ -284,6 +285,7 @@ void EndSession() {
     coop::dev::rack_birth_drill::OnDisconnect();  // [dev] a rejoin's peers run the drill again
     coop::dev::b023_drill::OnDisconnect();  // [dev] a rejoin's peers run B02.3 again
     coop::dev::b024_drill::OnDisconnect();  // [dev] a rejoin's peers run B02.4 again
+    coop::dev::b05_drill::OnDisconnect();   // [dev] a rejoin's client runs B05 again
     coop::dev::burn_revive_drill::OnDisconnect();  // [dev] a rejoin's client runs the drill again
     coop::dev::cremator_probe::OnDisconnect();  // [dev] a rejoin's client runs the probe again
     coop::dev::settings_drill::OnDisconnect();  // [dev] the steps start over
@@ -475,6 +477,7 @@ void TickDrills(coop::net::Session& session) {
     coop::dev::rack_birth_drill::Tick();  // [dev] the rack birth drill (a latched read when off)
     coop::dev::b023_drill::Tick(session);  // [dev] B02.3 drill (a latched env read when off)
     coop::dev::b024_drill::Tick(session);  // [dev] B02.4 drill (a latched env read when off)
+    coop::dev::b05_drill::Tick(session);   // [dev] B05.1-B05.5 caves drill (a latched env read when off)
     coop::dev::burn_revive_drill::Tick();  // [dev] the burn revive drill (a latched read when off)
     coop::dev::cremator_probe::Tick();  // [dev] the cremator probe (a latched read when off)
     coop::dev::floppy_selftest::Tick();  // [dev] disc/server episodes (single bool read when off; 6 s census period)

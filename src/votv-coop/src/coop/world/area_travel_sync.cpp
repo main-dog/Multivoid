@@ -3,17 +3,30 @@
 #include "coop/world/area_travel_sync.h"
 
 #include "coop/comms/chat_feed.h"
+#include "coop/creatures/ambient_creature_sync.h"
+#include "coop/element/element_deleter.h"
+#include "coop/interactables/floppy_slot_sync.h"
+#include "coop/interactables/sat_console_sync.h"
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
+#include "coop/player/movement_ledger.h"
 #include "coop/player/players_registry.h"
 #include "coop/player/remote_player.h"
+#include "coop/props/host_spawn_watcher.h"
+#include "coop/props/prop_drive_host.h"
+#include "coop/props/prop_snapshot.h"
+#include "coop/props/remote_prop.h"
+#include "coop/props/trash_mirror.h"
+#include "coop/save/join_window_baseline.h"
 #include "coop/save/save_block.h"
 #include "coop/session/world_load_episode.h"
 #include "coop/session/world_ready_answer.h"
+#include "coop/world/ambient_fixture_sync.h"
 #include "ue_wrap/core/call.h"
 #include "ue_wrap/core/field_io.h"
 #include "ue_wrap/core/fname_utils.h"
 #include "ue_wrap/core/game_thread.h"
+#include "ue_wrap/core/gc_pin.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/object_index.h"
 #include "ue_wrap/core/reflection.h"
@@ -80,14 +93,34 @@ void*        g_hostFromWorld      = nullptr;
 std::wstring g_hostPendingLevel;
 std::wstring g_hostPendingArea;
 std::wstring g_hostPendingEntrance;
+bool         g_hostPendingSkipEvent = false;
 
 // Client state (game thread only).
 uint32_t g_lastClientSeq          = 0;
 uint64_t g_clientLastAskMs        = 0;
 bool     g_clientTravelInFlight   = false;
 uint64_t g_clientTravelStartMs    = 0;
+bool     g_clientReturnToMainPending = false;
 uint64_t g_clientReturnToMainAtMs = 0;
 void*    g_clientFromWorld        = nullptr;
+
+struct DeferredGo {
+    bool         pending = false;
+    uint32_t     seq = 0;
+    std::wstring level;
+    std::wstring areaName;
+    std::wstring entranceName;
+    uint64_t     receivedAtMs = 0;
+};
+DeferredGo g_clientDeferredGo;
+
+bool ClientWorldReadyForTravel() {
+    return WI::CurrentWorldKind() == WI::WorldKind::Gameplay &&
+           ue_wrap::world_singleton::Gamemode() != nullptr &&
+           ue_wrap::world_singleton::GameInstance() != nullptr &&
+           coop::players::Registry::Get().Local() != nullptr &&
+           !coop::world_load_episode::AwaitingSaveReplay();
+}
 
 uint64_t NowMs() { return ::GetTickCount64(); }
 
@@ -274,16 +307,16 @@ struct ScopedAllowTravel {
     std::wstring prev_;
 };
 
-void CallSaveSlotSave(void* gm, void* saveSlot, bool tempAllowDisableSave) {
-    if (!saveSlot || !R::IsLive(saveSlot)) return;
+bool CallSaveSlotSave(void* gm, void* saveSlot, bool tempAllowDisableSave, bool skipEventBlock) {
+    if (!saveSlot || !R::IsLive(saveSlot)) return false;
     void* fn = R::FindDispatchFunctionCached(R::ClassOf(saveSlot), L"save");
-    if (!fn) return;
+    if (!fn) return false;
     ue_wrap::ParamFrame f(fn);
-    if (!f.valid()) return;
+    if (!f.valid()) return false;
     // a0.10.0_2 signature: save(asBackup, asAutosave, skipEventBlock).
-    for (const wchar_t* param : {L"asBackup", L"asAutosave", L"skipEventBlock"}) {
-        if (R::FindParamOffset(fn, param) >= 0) f.Set<bool>(param, false);
-    }
+    if (R::FindParamOffset(fn, L"asBackup") >= 0) f.Set<bool>(L"asBackup", false);
+    if (R::FindParamOffset(fn, L"asAutosave") >= 0) f.Set<bool>(L"asAutosave", false);
+    if (R::FindParamOffset(fn, L"skipEventBlock") >= 0) f.Set<bool>(L"skipEventBlock", skipEventBlock);
     int32_t dsOff = -1;
     uint8_t dsMask = 0;
     bool wasDisabled = false;
@@ -293,8 +326,9 @@ void CallSaveSlotSave(void* gm, void* saveSlot, bool tempAllowDisableSave) {
         wasDisabled = (*p & dsMask) != 0;
         if (wasDisabled) *p &= static_cast<uint8_t>(~dsMask);
     }
-    ue_wrap::Call(saveSlot, f);
+    const bool ok = ue_wrap::Call(saveSlot, f);
     if (wasDisabled) static_cast<uint8_t*>(gm)[dsOff] |= dsMask;
+    return ok;
 }
 
 void CallSaveMainSave(void* saveMain) {
@@ -306,7 +340,7 @@ void CallSaveMainSave(void* saveMain) {
 }
 
 bool ExecuteLocalAreaTravel(const std::wstring& targetLevel, const std::wstring& areaName,
-                            const std::wstring& entranceName, bool isHost) {
+                            const std::wstring& entranceName, bool isHost, bool skipEvent) {
     void* gm = ue_wrap::world_singleton::Gamemode();
     void* gi = ue_wrap::world_singleton::GameInstance();
     void* libCdo = R::FindClassDefaultObject(L"lib_C");
@@ -332,10 +366,18 @@ bool ExecuteLocalAreaTravel(const std::wstring& targetLevel, const std::wstring&
     // into the host's folder or corrupt the client's local scratch main.sav).
     const std::wstring effArea = CanonicalAreaName(targetLevel, areaName);
     if (isHost) {
-        CallSaveSlotSave(gm, ReadObjectField(gm, L"save_slot"), /*tempAllowDisableSave=*/false);
+        if (!CallSaveSlotSave(gm, ReadObjectField(gm, L"save_slot"), /*tempAllowDisableSave=*/false,
+                              /*skipEventBlock=*/skipEvent)) {
+            UE_LOGW("area_travel_sync: HOST save_slot->save failed before travelling to '%ls' (skipEvent=%d)",
+                    targetLevel.c_str(), skipEvent ? 1 : 0);
+        }
         CallSaveMainSave(ReadObjectField(gm, L"save_main"));
     } else if (EqualsI(targetLevel, kMainMap)) {
+        g_clientReturnToMainPending = true;
         g_clientReturnToMainAtMs = NowMs();
+    } else if (EqualsI(targetLevel, kCavesMap)) {
+        g_clientReturnToMainPending = false;
+        g_clientReturnToMainAtMs = 0;
     }
 
     // 4. Execute lib_C::load level as area(level, option, areaName, __WorldContext).
@@ -358,6 +400,26 @@ bool ExecuteLocalAreaTravel(const std::wstring& targetLevel, const std::wstring&
         !f.Set<void*>(L"__WorldContext", gm)) {
         UE_LOGE("area_travel_sync: failed to populate 'load level as area' ParamFrame");
         return false;
+    }
+
+    if (isHost) coop::sat_console_sync::OnWorldChange();
+    coop::trash_mirror::OnWorldChange();
+    if (!isHost) {
+        coop::remote_prop::OnWorldChange();
+        coop::element::ElementDeleter::Get().Flush();
+    }
+    ue_wrap::GcPin::ReportWorldScopedPins("AreaTravelPreLoad");
+
+    if (isHost) {
+        void* giMeta = ReadObjectField(gi, L"metadataObject");
+        const std::wstring giFolder = ReadFStrField(gi, L"folderSlotName");
+        UE_LOGI("area_travel_sync: HOST pre-travel GI state (folder='%ls' metadata=%p gm_save=%p)",
+                giFolder.c_str(), giMeta, ReadObjectField(gm, L"save_slot"));
+        if (!giMeta || giFolder.empty()) {
+            UE_LOGE("area_travel_sync: HOST GameInstance missing metadata or folderSlotName "
+                    "(folder='%ls' metadata=%p) -- area travel may fail or write to root SaveGames",
+                    giFolder.c_str(), giMeta);
+        }
     }
 
     ScopedAllowTravel allowScope(targetLevel);
@@ -418,10 +480,20 @@ void HostStartGroupTravel(const std::wstring& targetLevel, const std::wstring& a
     g_hostFromWorld = WI::CurrentWorld();
     g_hostTravelInFlight.store(true, std::memory_order_release);
     g_hostGoPending = true;
-    g_hostGoAtMs = now + kHostFlushMs;
+    g_hostGoAtMs = now + (s->connected() ? kHostFlushMs : 0);
     g_hostPendingLevel = targetLevel;
     g_hostPendingArea = effArea;
     g_hostPendingEntrance = entranceName;
+    g_hostPendingSkipEvent = skipEvent;
+
+    // Reset per-world host trackers ahead of the travel burst so old-world rows never pollute the
+    // destination or trigger false discontinuity warnings.
+    coop::movement_ledger::ResetAllForAreaTravel();
+    coop::host_spawn_watcher::OnWorldChange();
+    coop::prop_drive_host::OnWorldChange();
+    coop::floppy_slot_sync::OnWorldChange();
+    coop::ambient_creature_sync::OnWorldChange();
+    coop::ambient_fixture_sync::OnWorldChange();
 
     // Grant every connected client an MV-H34 replay credit so unlimited round-trips never kick.
     for (int slot = 1; slot < N::kMaxPeers; ++slot) {
@@ -435,6 +507,12 @@ void HostStartGroupTravel(const std::wstring& targetLevel, const std::wstring& a
     CopyCStr(go.areaName, effArea);
     CopyCStr(go.entranceName, entranceName);
     if (s->connected()) s->SendReliable(N::ReliableKind::AreaTravelGo, &go, sizeof(go));
+    for (int slot = 1; slot < N::kMaxPeers; ++slot) {
+        if (!s->IsSlotConnected(slot)) continue;
+        coop::join_window_baseline::ClearForSlot(slot);
+        coop::prop_snapshot::CancelForSlot(slot);
+        s->MarkSlotWorldReady(slot, false);
+    }
 
     const bool toCaves = EqualsI(targetLevel, kCavesMap);
     coop::chat_feed::Push(toCaves ? L"Travelling together to caves..." : L"Returning together to main map...",
@@ -532,8 +610,9 @@ void Tick() {
             const std::wstring level = g_hostPendingLevel;
             const std::wstring area = g_hostPendingArea;
             const std::wstring entrance = g_hostPendingEntrance;
-            ue_wrap::game_thread::Post([level, area, entrance] {
-                if (!ExecuteLocalAreaTravel(level, area, entrance, /*isHost=*/true)) {
+            const bool skipEvent = g_hostPendingSkipEvent;
+            ue_wrap::game_thread::Post([level, area, entrance, skipEvent] {
+                if (!ExecuteLocalAreaTravel(level, area, entrance, /*isHost=*/true, skipEvent)) {
                     g_hostTravelInFlight.store(false, std::memory_order_release);
                     coop::chat_feed::Push(L"Area travel failed on host.", coop::chat_feed::Keep::Transient);
                 }
@@ -547,6 +626,36 @@ void Tick() {
             coop::world_ready_answer::FlushDeferredAreaTravel(*s);
         }
     } else {
+        if (g_clientDeferredGo.pending) {
+            if (now - g_clientDeferredGo.receivedAtMs >= 120000) {
+                UE_LOGW("area_travel_sync: CLIENT deferred AreaTravelGo seq=%u level='%ls' expired after 120s",
+                        g_clientDeferredGo.seq, g_clientDeferredGo.level.c_str());
+                g_clientDeferredGo = {};
+            } else if (!g_clientTravelInFlight && ClientWorldReadyForTravel()) {
+                DeferredGo dg = std::move(g_clientDeferredGo);
+                g_clientDeferredGo = {};
+                if (TargetMatchesCurrentWorld(dg.level)) {
+                    UE_LOGI("area_travel_sync: CLIENT deferred AreaTravelGo seq=%u level='%ls' already satisfied by current world",
+                            dg.seq, dg.level.c_str());
+                } else {
+                    g_clientTravelInFlight = true;
+                    g_clientTravelStartMs = now;
+                    g_clientFromWorld = WI::CurrentWorld();
+                    const bool toCaves = EqualsI(dg.level, kCavesMap);
+                    coop::chat_feed::Push(toCaves ? L"Travelling together to caves..." : L"Returning together to main map...",
+                                          coop::chat_feed::Keep::Transient);
+                    coop::world_load_episode::RaiseReconcileForReload();
+                    UE_LOGI("area_travel_sync: CLIENT executing deferred AreaTravelGo seq=%u level='%ls'",
+                            dg.seq, dg.level.c_str());
+                    ue_wrap::game_thread::Post([level = dg.level, area = dg.areaName, entrance = dg.entranceName] {
+                        if (!ExecuteLocalAreaTravel(level, area, entrance, /*isHost=*/false, /*skipEvent=*/false)) {
+                            g_clientTravelInFlight = false;
+                            coop::chat_feed::Push(L"Area travel failed on client.", coop::chat_feed::Keep::Transient);
+                        }
+                    });
+                }
+            }
+        }
         if (g_clientTravelInFlight && now - g_clientTravelStartMs >= kTravelBoundMs) {
             UE_LOGW("area_travel_sync: CLIENT travel timed out after %llu ms -- clearing in-flight latch",
                     static_cast<unsigned long long>(kTravelBoundMs));
@@ -581,6 +690,13 @@ void OnGo(const N::AreaTravelGoPayload& p) {
         return;
     }
     g_lastClientSeq = p.travelSeq;
+    if (!ClientWorldReadyForTravel()) {
+        g_clientDeferredGo = DeferredGo{true, p.travelSeq, level, areaName, entrance, NowMs()};
+        UE_LOGI("area_travel_sync: CLIENT deferred AreaTravelGo seq=%u level='%ls' -- world/gamemode not ready yet",
+                p.travelSeq, level.c_str());
+        return;
+    }
+    g_clientDeferredGo = {};
     g_clientTravelInFlight = true;
     g_clientTravelStartMs = NowMs();
     g_clientFromWorld = WI::CurrentWorld();
@@ -593,7 +709,7 @@ void OnGo(const N::AreaTravelGoPayload& p) {
     UE_LOGI("area_travel_sync: CLIENT executing AreaTravelGo seq=%u level='%ls' area='%ls' entrance='%ls'",
             p.travelSeq, level.c_str(), areaName.c_str(), entrance.c_str());
     ue_wrap::game_thread::Post([level, areaName, entrance] {
-        if (!ExecuteLocalAreaTravel(level, areaName, entrance, /*isHost=*/false)) {
+        if (!ExecuteLocalAreaTravel(level, areaName, entrance, /*isHost=*/false, /*skipEvent=*/false)) {
             g_clientTravelInFlight = false;
             coop::chat_feed::Push(L"Area travel failed on client.", coop::chat_feed::Keep::Transient);
         }
@@ -604,19 +720,59 @@ bool HostTravelInFlight() {
     return g_hostTravelInFlight.load(std::memory_order_acquire);
 }
 
+bool ClientTravelInFlight() {
+    return g_clientTravelInFlight;
+}
+
+bool HasDeferredGo() {
+    return g_clientDeferredGo.pending;
+}
+
 bool IsAuthorizedTravel(const std::wstring& level) {
     return g_allowDepth > 0 && !g_allowedLevel.empty() &&
            ::_wcsicmp(level.c_str(), g_allowedLevel.c_str()) == 0;
 }
 
 bool ConsumeRecentAreaReturnToMain() {
-    if (g_clientReturnToMainAtMs == 0) return false;
+    if (!g_clientReturnToMainPending) return false;
     const uint64_t age = NowMs() - g_clientReturnToMainAtMs;
+    g_clientReturnToMainPending = false;
     g_clientReturnToMainAtMs = 0;
-    return age <= 30000;
+    return age <= 180000;
 }
 
-void OnWorldReseeded(N::Session& session, void* newWorld) {
+bool FindTransitionToCaves(ue_wrap::FVector& outLoc) {
+    void* cls = OI::ClassByName(L"area_transition_C");
+    if (!cls) cls = R::FindClass(L"area_transition_C");
+    if (!cls) return false;
+
+    struct Ctx {
+        ue_wrap::FVector loc{};
+        bool found = false;
+    } ctx;
+
+    auto check = [](void* c, void* obj, int32_t) {
+        auto* k = static_cast<Ctx*>(c);
+        if (k->found || !obj || !R::IsLive(obj) || R::NameStartsWith(R::NameOf(obj), L"Default__")) return;
+        const std::wstring eff = ResolveEffectiveTarget(ReadFNameField(obj, L"level"));
+        if (!EqualsI(eff, kCavesMap)) return;
+        ue_wrap::FVector at{};
+        if (E::TryGetActorLocation(obj, at)) {
+            k->loc = at;
+            k->found = true;
+        }
+    };
+
+    if (OI::IsSeeded()) {
+        OI::ForEachInstance(cls, check, &ctx);
+    } else {
+        for (void* obj : R::FindObjectsByClass(L"area_transition_C")) check(&ctx, obj, -1);
+    }
+    if (ctx.found) outLoc = ctx.loc;
+    return ctx.found;
+}
+
+bool OnWorldReseeded(N::Session& session, void* newWorld) {
     if (session.role() == N::Role::Host) {
         if (g_hostTravelInFlight.load(std::memory_order_acquire) && newWorld && newWorld != g_hostFromWorld) {
             UE_LOGI("area_travel_sync: HOST arrived in new world %p (from %p) -- flushing deferred announces",
@@ -624,35 +780,55 @@ void OnWorldReseeded(N::Session& session, void* newWorld) {
             g_hostTravelInFlight.store(false, std::memory_order_release);
             g_hostGoPending = false;
             g_hostFromWorld = nullptr;
+            coop::movement_ledger::ResetAllForAreaTravel();
+            coop::host_spawn_watcher::OnWorldChange();
+            coop::prop_drive_host::OnWorldChange();
+            coop::floppy_slot_sync::OnWorldChange();
             coop::world_ready_answer::FlushDeferredAreaTravel(session);
+            return true;
         }
     } else {
         if (g_clientTravelInFlight && newWorld && newWorld != g_clientFromWorld) {
             UE_LOGI("area_travel_sync: CLIENT arrived in new world %p (from %p)", newWorld, g_clientFromWorld);
             g_clientTravelInFlight = false;
             g_clientFromWorld = nullptr;
+            return true;
         }
     }
+    return false;
+}
+
+void DevTriggerTravel(const wchar_t* level) {
+    if (!level) return;
+    const std::wstring target(level);
+    HostStartGroupTravel(target, CanonicalAreaName(target, L""), L"", /*skipEvent=*/true, /*requesterSlot=*/0);
 }
 
 void OnDisconnect() {
-    g_hostTravelInFlight.store(false, std::memory_order_release);
-    g_hostGoPending = false;
-    g_hostGoAtMs = 0;
-    g_hostTravelStartMs = 0;
-    g_hostLastTravelMs = 0;
-    g_hostFromWorld = nullptr;
-    g_hostPendingLevel.clear();
-    g_hostPendingArea.clear();
-    g_hostPendingEntrance.clear();
+    N::Session* s = g_session.load(std::memory_order_acquire);
+    const bool hostStillHosting = s && s->running() && s->role() == N::Role::Host;
+    if (!hostStillHosting) {
+        g_hostTravelInFlight.store(false, std::memory_order_release);
+        g_hostGoPending = false;
+        g_hostGoAtMs = 0;
+        g_hostTravelStartMs = 0;
+        g_hostLastTravelMs = 0;
+        g_hostFromWorld = nullptr;
+        g_hostPendingLevel.clear();
+        g_hostPendingArea.clear();
+        g_hostPendingEntrance.clear();
+        g_hostPendingSkipEvent = false;
+        g_allowDepth = 0;
+        g_allowedLevel.clear();
+    }
     g_lastClientSeq = 0;
     g_clientLastAskMs = 0;
     g_clientTravelInFlight = false;
     g_clientTravelStartMs = 0;
+    g_clientReturnToMainPending = false;
     g_clientReturnToMainAtMs = 0;
     g_clientFromWorld = nullptr;
-    g_allowDepth = 0;
-    g_allowedLevel.clear();
+    g_clientDeferredGo = {};
 }
 
 }  // namespace coop::area_travel_sync

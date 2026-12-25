@@ -14,11 +14,14 @@
 #include "coop/player/puppet_events.h"
 #include "coop/player/remote_player.h"
 #include "coop/session/player_handshake.h"
+#include "coop/world/area_travel_sync.h"
 
 #include "ue_wrap/core/game_thread.h"
 #include "ue_wrap/core/hot_path_guard.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/types.h"
+#include "ue_wrap/engine/world_identity.h"
+#include "ue_wrap/world/world_singleton.h"
 
 #include <array>
 #include <chrono>
@@ -118,6 +121,11 @@ void DriveTick(coop::net::Session& session, bool worldReadyAnnounced) {
                 // after world-ready.
                 if (session.role() == coop::net::Role::Client &&
                     !worldReadyAnnounced) continue;
+                if (!ue_wrap::world_singleton::Gamemode() ||
+                    ue_wrap::world_identity::CurrentWorldKind() != ue_wrap::world_identity::WorldKind::Gameplay ||
+                    coop::area_travel_sync::HostTravelInFlight() ||
+                    coop::area_travel_sync::ClientTravelInFlight())
+                    continue;
                 // Spawn-retry backoff: BeginDeferredActorSpawnFromClass refuses
                 // if the world is mid-transition (OMEGA->story under multi-
                 // instance CPU contention can take many seconds; refused

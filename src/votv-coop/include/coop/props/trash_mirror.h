@@ -70,6 +70,10 @@ bool WeMade(void* actor);
 // takes away the only route from an eid back to its actor. Game thread.
 void OnDisconnectForSlot(int slot);
 
+// Release and destroy every mirror this module made before a world transition / area travel,
+// so no world-scoped GC pin anchors the leaving UWorld across LoadMap. Game thread.
+void OnWorldChange();
+
 // Destroy every mirror this module made and drop its pins. Called from the session teardown: a materialized mirror
 // that is simply still alive when the session ends has no destroy path to ride, and a pin nobody
 // releases anchors its whole world's Outer chain -- the shape that made a rejoin crash. Game

@@ -16,6 +16,7 @@
 #include "ue_wrap/devices/floppy_slot.h"
 #include "ue_wrap/devices/laptop.h"
 #include "ue_wrap/devices/serverbox.h"
+#include "ue_wrap/engine/world_identity.h"
 
 #include <windows.h>
 
@@ -390,8 +391,9 @@ bool SendConnectSetOf(coop::net::Session* s, int peerSlot, FS::DeviceKind kind) 
     }
     // Nothing to send is not the same as nothing to do: before the host's own world is up
     // ReadDevices answers zero, and treating that as a delivered set would leave the joiner
-    // muted for the session -- it stays silent until a canonical lands.
-    if (entries.empty()) return false;
+    // muted for the session -- it stays silent until a canonical lands. Inside sl_caves there are
+    // legitimately zero server boxes / laptops, so treat that as satisfied instead of failing 5x.
+    if (entries.empty()) return ue_wrap::world_identity::IsInCavesWorld();
     std::vector<uint8_t> dropped;
     auto blobs = PackCanonicalSet(kind, entries, &dropped);
     for (uint8_t idx : dropped)
@@ -717,6 +719,16 @@ void DevClaimLaptopNow() {
 void OnPeerGone(uint8_t senderSlot) {
     g_asm.ClearSlot(senderSlot);
     g_rate.erase(senderSlot);
+}
+
+void OnWorldChange() {
+    g_shadow.clear();
+    g_retry.clear();
+    g_unsendable.clear();
+    g_awaiting.clear();
+    g_connectRetry.clear();
+    for (bool& have : g_haveCanonical) have = false;
+    UE_LOGI("floppy_slot_sync: world-change cleared shadows, retries, and awaiting claims");
 }
 
 void OnDisconnect() {

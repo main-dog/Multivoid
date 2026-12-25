@@ -47,7 +47,8 @@ std::vector<uint8_t> SerializeBody(const Profile& p) {
             W::AppF32(b, vitals.foodTolerance[i]);
         }
     }
-    W::AppU8(b, p.pose.valid ? 1 : 0);
+    const uint8_t poseFlags = p.pose.valid ? static_cast<uint8_t>(1u | (p.pose.inCaves ? 2u : 0u)) : 0u;
+    W::AppU8(b, poseFlags);
     W::AppF32(b, p.pose.x); W::AppF32(b, p.pose.y); W::AppF32(b, p.pose.z); W::AppF32(b, p.pose.yaw);
     return b;
 }
@@ -73,7 +74,8 @@ bool ParseBody(const std::vector<uint8_t>& b, size_t o, Profile& p) {
     }
     uint8_t valid = 0;
     if (!W::RdU8(b, o, valid)) return false;
-    p.pose.valid = valid != 0;
+    p.pose.valid = (valid & 1u) != 0;
+    p.pose.inCaves = p.pose.valid && ((valid & 2u) != 0);
     return W::RdF32(b, o, p.pose.x) && W::RdF32(b, o, p.pose.y) && W::RdF32(b, o, p.pose.z) &&
            W::RdF32(b, o, p.pose.yaw) && o == b.size();  // nothing may follow the pose
 }

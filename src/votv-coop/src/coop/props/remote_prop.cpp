@@ -584,6 +584,16 @@ void ForceRelease() {
     }
 }
 
+void OnWorldChange() {
+    UE_ASSERT_GAME_THREAD("g_drives (remote_prop::OnWorldChange)");
+    g_holds.fill({});
+    ResetWireDestroys();
+    for (ActiveDrive& d : g_drives) ResetDriveState(d);
+    const size_t drained = DrainWirePropMirrors();
+    if (drained > 0)
+        UE_LOGI("remote_prop: world-change drained %zu stale old-world Prop mirror(s)", drained);
+}
+
 void OnDisconnectForSlot(int peerSlot) {
     // Clears one slot's drive, from net_pump::Tick's per-slot disconnect edge.
     UE_ASSERT_GAME_THREAD("g_drives (remote_prop::OnDisconnectForSlot)");

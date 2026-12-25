@@ -32,6 +32,7 @@
 #include "ue_wrap/core/walk_timer.h"  // [WALK-TIME] attribution of the tick's steps
 #include "ue_wrap/core/sdk_profile.h"  // NpcClass_Wisp, NpcClass_GeomOcta, NpcClass_Deer (the mirrors that keep their actor tick)
 #include "ue_wrap/core/types.h"
+#include "ue_wrap/engine/world_identity.h"  // WorldOf / CurrentWorld
 
 #include <cmath>
 #include <cstdint>
@@ -603,6 +604,28 @@ void PruneDeadClientMirrors() {
     if (!deadIds.empty())
         UE_LOGI("npc-mirror[world-swap]: pruned %zu stale dead-actor NPC mirror(s) (re-adopt/re-mirror unblocked)",
                 deadIds.size());
+}
+
+void PruneOldWorldClientMirrors() {
+    auto* s = coop::npc_sync::GetSession();
+    if (!s || s->role() != coop::net::Role::Client) return;
+    void* const curWorld = ue_wrap::world_identity::CurrentWorld();
+    std::vector<coop::element::Npc*> snap;
+    NpcMirrors().Snapshot(snap);
+    std::vector<coop::element::ElementId> staleIds;
+    for (coop::element::Npc* m : snap) {
+        if (!m || !m->IsMirror()) continue;
+        void* actor = m->GetActor();
+        const bool liveHere = actor && R::IsLiveByIndex(actor, m->GetInternalIdx()) &&
+                              (!curWorld || ue_wrap::world_identity::WorldOf(actor) == curWorld);
+        if (liveHere) continue;
+        staleIds.push_back(static_cast<coop::element::ElementId>(m->GetId()));
+    }
+    for (coop::element::ElementId eid : staleIds) {
+        std::unique_ptr<coop::element::Npc> drained = NpcMirrors().Take(eid);
+    }
+    if (!staleIds.empty())
+        UE_LOGI("npc-mirror[world-swap]: pruned %zu stale old-world NPC mirror(s)", staleIds.size());
 }
 
 int DestroyUntrackedClientNpcs() {

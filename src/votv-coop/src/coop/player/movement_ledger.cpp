@@ -51,6 +51,7 @@ struct Row {
     uint32_t gen = 0;
     bool     armed = false;
     uint64_t anchorAtMs = 0;      // when THIS occupant's record began; the summary prints its age
+    uint64_t travelGraceUntilMs = 0;  // authorized area-travel re-anchor window
 
     // Position accounting.
     ue_wrap::FVector lastPos{};
@@ -556,13 +557,25 @@ void OnClientPose(coop::net::Session& session, int slot,
     const uint64_t now = NowMs();
 
     Outcome o;
+    bool    travelReanchored = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        o = ApplyPose(g_rows[slot], gen, pos, stateTimeMs24, now);
+        Row& r = g_rows[slot];
+        o = ApplyPose(r, gen, pos, stateTimeMs24, now);
+        if (o.discontinuity && r.travelGraceUntilMs != 0 && now < r.travelGraceUntilMs) {
+            AnchorRow(r, gen, pos, stateTimeMs24, now);
+            r.travelGraceUntilMs = 0;
+            o.discontinuity = false;
+            travelReanchored = true;
+        }
     }
 
     // Logging outside the lock. An instrument that can be off must say when it is on: the arm edge
     // is announced once per row.
+    if (travelReanchored) {
+        UE_LOGI("movement_ledger: slot=%d re-anchored across authorized area travel (step=%.0f cm)",
+                slot, o.stepCm);
+    }
     if (o.anchored) {
         UE_LOGI("movement_ledger: ARMED slot=%d gen=%u anchor=(%.0f,%.0f,%.0f) -- measure-only, "
                 "nothing refuses on this build",
@@ -685,6 +698,25 @@ void Tick(coop::net::Session& session) {
                 snap.minCreditCm, kUnearnedJumpCm, snap.maxImpliedSpeed, kMaxTravelSpeedCmS,
                 snap.lastWireVsActorCm, snap.trusted ? 1 : 0);
     }
+}
+
+void ResetAllForAreaTravel() {
+    const uint64_t until = NowMs() + 20000;
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (Row& r : g_rows) {
+        r.armed = false;
+        r.travelGraceUntilMs = until;
+    }
+}
+
+void ClearAreaTravelGrace(int slot) {
+    if (slot <= 0 || slot >= kSlots) return;
+    const uint64_t until = NowMs() + 10000;
+    std::lock_guard<std::mutex> lk(g_mu);
+    Row& r = g_rows[slot];
+    if (r.travelGraceUntilMs == 0) return;
+    r.armed = false;
+    if (r.travelGraceUntilMs < until) r.travelGraceUntilMs = until;
 }
 
 }  // namespace coop::movement_ledger

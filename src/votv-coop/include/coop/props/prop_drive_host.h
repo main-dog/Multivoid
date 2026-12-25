@@ -87,4 +87,7 @@ void Pump(coop::net::Session& s, bool isHost);
 // Session end. Game thread.
 void OnDisconnect();
 
+// Clear stale driven/coasting rows across a host world swap (session stays live). Game thread.
+void OnWorldChange();
+
 }  // namespace coop::prop_drive_host

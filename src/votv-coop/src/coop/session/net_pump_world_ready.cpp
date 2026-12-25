@@ -10,10 +10,18 @@
 #include "coop/net/fake_link_steps.h"  // NoteOrigin: the joiner's `wr` origin
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
+#include "coop/creatures/ambient_creature_sync.h"
 #include "coop/creatures/npc_adoption.h"
+#include "coop/creatures/npc_mirror.h"  // PruneOldWorldClientMirrors
 #include "coop/creatures/kerfur_prop_adoption.h"  // OnClientWorldReady: the deferred-adoption per-world reset
 #include "coop/element/bind_wait.h"  // Clear: the messages held for the old world's binds
+#include "coop/element/element_deleter.h"  // Flush after world-swap mirror drains
 #include "coop/props/bracket_position_wait.h"  // Reset: the wait goes with the world
+#include "coop/props/prop_drop_intent.h"  // OnWorldChange
+#include "coop/props/remote_prop.h"  // OnWorldChange
+#include "coop/props/trash_mirror.h"  // OnWorldChange
+#include "coop/world/ambient_fixture_sync.h"
+#include "coop/world/area_travel_sync.h"  // ClientTravelInFlight, HasDeferredGo
 #include "coop/world/event_fire_sync.h"  // OnClientWorldReady: the fires queued in the join window
 #include "coop/world/daily_task_sync.h"  // OnClientWorldReady: a task kept from the world left behind
 #include "coop/props/prop_key_index.h"     // CanAnswer at the world-ready gate
@@ -190,7 +198,20 @@ const char* TickWorldReadyAnnounce(coop::net::Session& session, void* localNow, 
                 UE_LOGI("net_pump: the re-announce waits on this machine -- %s",
                         coop::join_progress::WorldGateText(gate));
         }
-        if (keysReady && !coop::dev::announce_hold::Held()) {
+        if (keysReady && !coop::dev::announce_hold::Held() &&
+            !coop::area_travel_sync::ClientTravelInFlight() &&
+            !coop::area_travel_sync::HasDeferredGo()) {
+            if (reAnnounce) {
+                // Drain stale old-world mirror rows and pending drops BEFORE sending ClientWorldReady,
+                // so the host's post-travel connect replay binds cleanly against the new world.
+                coop::trash_mirror::OnWorldChange();
+                coop::remote_prop::OnWorldChange();
+                coop::npc_mirror::PruneOldWorldClientMirrors();
+                coop::ambient_creature_sync::OnWorldChange();
+                coop::ambient_fixture_sync::OnWorldChange();
+                coop::prop_drop_intent::OnWorldChange();
+                coop::element::ElementDeleter::Get().Flush();
+            }
             if (session.SendReliableToSlot(0, coop::net::ReliableKind::ClientWorldReady,
                                            nullptr, 0)) {
                 g_worldReadyAnnounced.store(true, std::memory_order_relaxed);

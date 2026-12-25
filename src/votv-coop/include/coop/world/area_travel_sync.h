@@ -11,6 +11,8 @@
 // - Clients write only inside their throwaway zcoop_* scratch folder (save_block::ScopedScratchAreaWrite).
 #pragma once
 
+#include "ue_wrap/core/types.h"
+
 #include <string>
 
 namespace coop::net {
@@ -32,6 +34,12 @@ void OnGo(const coop::net::AreaTravelGoPayload& p);
 // True while the host has an authorized group area travel in flight (before world re-seed settles).
 bool HostTravelInFlight();
 
+// True while the client has an authorized group area travel in flight.
+bool ClientTravelInFlight();
+
+// True while the client has a deferred AreaTravelGo waiting for the loaded world to settle.
+bool HasDeferredGo();
+
 // True when run_end_travel::OnLoadLevelPre should let this authorized loadLevel(level) pass through.
 bool IsAuthorizedTravel(const std::wstring& level);
 
@@ -39,10 +47,17 @@ bool IsAuthorizedTravel(const std::wstring& level);
 // so net_pump places the client near the cave exit / host instead of KPP/base bed.
 bool ConsumeRecentAreaReturnToMain();
 
+// Find the location of an area_transition_C targeting sl_caves (skips CDOs). Game thread.
+bool FindTransitionToCaves(ue_wrap::FVector& outLoc);
+
 // Called by registry_reaper once a new gameplay world has been re-seeded after a travel.
-void OnWorldReseeded(coop::net::Session& session, void* newWorld);
+// Returns true if this call completed an in-flight area travel on this peer.
+bool OnWorldReseeded(coop::net::Session& session, void* newWorld);
 
 // Strict allowlist of co-op travel targets (untitled_1 and sl_caves, case-insensitive).
 bool IsCoopAllowedTravelLevel(const std::wstring& level);
+
+// [dev] Trigger the host's production group area-travel path (skipEvent=true) for drills.
+void DevTriggerTravel(const wchar_t* level);
 
 }  // namespace coop::area_travel_sync

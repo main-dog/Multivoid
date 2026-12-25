@@ -32,6 +32,7 @@ void OnChunk(const coop::net::BlobChunkPayload& p, uint8_t senderSlot);
 // is gone: its chunks and owed blobs are forgotten; on the host its terminal is kept.
 void OnPeerWorldReady(int slot);
 void OnPeerGone(uint8_t slot);
+void OnWorldChange();
 void OnDisconnect();
 
 // [dev] What the lane did, for the drill: the lines this client sent to run on the host, and on the host

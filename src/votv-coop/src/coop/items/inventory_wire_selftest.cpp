@@ -78,7 +78,7 @@ bool Same(const coop::player_profile::Profile& a, const coop::player_profile::Pr
     return a.record == b.record && a.hasVitals == b.hasVitals && a.vitals.health == b.vitals.health &&
            a.vitals.food == b.vitals.food && a.vitals.foodConsumed == b.vitals.foodConsumed &&
            a.vitals.foodTolerance == b.vitals.foodTolerance && a.pose.x == b.pose.x && a.pose.yaw == b.pose.yaw &&
-           a.pose.valid == b.pose.valid;
+           a.pose.valid == b.pose.valid && a.pose.inCaves == b.pose.inCaves;
 }
 
 void RunRoundTrip(Tally& check) {
@@ -92,6 +92,22 @@ void RunRoundTrip(Tally& check) {
         // The ceiling this exists for: a record that was 58630 bytes raw at 13 items, and 66 of the smallest
         // everyday items (soap), each go as one transport blob, with room.
         check(blob.size() * 4 < coop::blob_chunks::MaxBlobBytes(), "round trip: a bag of 66 items does not fit one transport blob with 4x margin");
+    }
+    {
+        coop::player_profile::Profile pc = MakeProfile(1);
+        pc.pose = {-300.f, 0.f, -161.f, 45.f, true, true};
+        const std::vector<uint8_t> blob = Serialize(pc);
+        coop::player_profile::Profile back;
+        check(Deserialize(blob, back) && back.pose.valid && back.pose.inCaves && Same(pc, back),
+              "round trip: pose.inCaves=true does not round-trip");
+    }
+    {
+        coop::player_profile::Profile pi = MakeProfile(0);
+        pi.pose = {1.f, 2.f, 3.f, 4.f, false, true};
+        const std::vector<uint8_t> blob = Serialize(pi);
+        coop::player_profile::Profile back;
+        check(Deserialize(blob, back) && !back.pose.valid && !back.pose.inCaves,
+              "round trip: invalid pose must clear inCaves");
     }
 }
 
@@ -109,7 +125,7 @@ void RunPlainVersion(Tally& check) {
     W::AppU8(b, 1);
     W::AppF32(b, p.pose.x); W::AppF32(b, p.pose.y); W::AppF32(b, p.pose.z); W::AppF32(b, p.pose.yaw);
     coop::player_profile::Profile back;
-    check(Deserialize(b, back) && Same(p, back), "version 4: a profile of an earlier build does not read");
+    check(Deserialize(b, back) && !back.pose.inCaves && Same(p, back), "version 4: a profile of an earlier build does not read");
 }
 
 void RunHostile(Tally& check) {

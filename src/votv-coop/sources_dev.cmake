@@ -115,6 +115,7 @@ set(VOTVCOOP_DEV_SOURCES
     src/coop/dev/rack_birth_drill.cpp
     src/coop/dev/b023_drill.cpp
     src/coop/dev/b024_drill.cpp
+    src/coop/dev/b05_drill.cpp
     src/coop/dev/burn_revive_drill.cpp
     src/coop/dev/cremator_dev_support.cpp
     src/coop/dev/cremator_probe.cpp

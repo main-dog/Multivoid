@@ -483,4 +483,14 @@ void OnDisconnect() {
     coop::prop_syncer::OnDisconnect();        // a client's table, backoffs and counters (a link that drops ends the session)
 }
 
+void OnWorldChange() {
+    UE_ASSERT_GAME_THREAD("prop_drive_host::OnWorldChange");
+    const size_t n = g_driven.size();
+    g_driven.clear();
+    g_turn = 0;
+    g_genByEid.clear();
+    if (n > 0)
+        UE_LOGI("prop_drive_host: world-change cleared %zu stale driven/coasting row(s)", n);
+}
+
 }  // namespace coop::prop_drive_host

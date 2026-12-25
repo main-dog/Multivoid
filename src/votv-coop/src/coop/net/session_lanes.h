@@ -86,6 +86,7 @@ inline Lane LaneForKind(ReliableKind k) {
     // progress it reports, it would arrive as news about a minute ago. It carries no state, only
     // what the host is doing now.
     case ReliableKind::JoinPhaseNote:  return Lane::High;
+    case ReliableKind::AreaTravelGo:   return Lane::High;
     case ReliableKind::RestoreVitals:  return Lane::High;
     // The save stream and the drill filler: the transfers that can exceed the blob ceiling. The filler's lane is
     // the drill knob's (LoadFillerOnDefault above), so a red arm can stand it on Default.
@@ -207,6 +208,7 @@ inline bool IsPreWorldSendableKind(ReliableKind k) {
     // swallowed; the client's dedupe makes the overlap with the snapshot idempotent.
     case ReliableKind::EventFire:
     case ReliableKind::ClientWorldReady:
+    case ReliableKind::AreaTravelGo:
     // The link probe and its echo: the joiner's download is the one window whose link we most need
     // measured, and both are answered on the net thread and touch no world.
     case ReliableKind::LinkProbe:

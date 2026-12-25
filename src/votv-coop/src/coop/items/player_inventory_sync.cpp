@@ -9,12 +9,15 @@
 #include "coop/player/player_profile_store.h"
 #include "coop/player/players_registry.h"
 #include "coop/save/save_scratch.h"  // IsScratch: the join capture is not the hosted world saved
+#include "coop/world/area_travel_sync.h"
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
 #include "coop/props/starter_suitcase.h"  // a first join's suitcase
 #include "coop/session/player_handshake.h"
 #include "ue_wrap/actors/effects.h"  // RemovePlayerEffectRecords, the host's effects out of the joiner's save
 #include "ue_wrap/engine/engine.h"      // SetSaveObjectReadyHook, the pre-materialise apply point
+#include "ue_wrap/engine/engine_save.h"  // LoadingSaveArea
+#include "ue_wrap/engine/world_identity.h"  // CurrentWorldKind, IsInCavesWorld
 #include "ue_wrap/actors/inventory.h"
 #include "ue_wrap/actors/player_record.h"
 #include "ue_wrap/actors/puppet.h"  // ReadCharacterIsFalling
@@ -85,6 +88,7 @@ coop::player_profile::Profile g_pendingApply;
 // placement reads both once (TakeJoinPlacement).
 coop::player_profile::Pose g_joinPose;
 JoinPlacement g_joinPlacement = JoinPlacement::StartPoint;
+bool g_joinProfileFromCaves = false;
 
 bool JoinStaysAtHost() {
     static const bool s = coop::config::ResolveFlag(::coop::config_registry::rows::join_at_host);
@@ -116,6 +120,8 @@ std::array<bool, coop::net::kMaxPeers> g_applySentToSlot{};
 coop::player_profile::Pose g_standingPose;
 
 void SampleStandingPose() {
+    if (ue_wrap::world_identity::CurrentWorldKind() != ue_wrap::world_identity::WorldKind::Gameplay) return;
+    if (coop::area_travel_sync::ClientTravelInFlight()) return;
     void* pawn = coop::players::Registry::Get().Local();
     if (!pawn) return;
     bool ragdoll = false, dead = false;
@@ -126,7 +132,7 @@ void SampleStandingPose() {
     ue_wrap::FVector at{};
     ue_wrap::FRotator rot{};   // unread: the last standing pose stays
     if (!ue_wrap::engine::TryGetActorLocation(pawn, at) || !ue_wrap::engine::TryGetActorRotation(pawn, rot)) return;
-    g_standingPose = {at.X, at.Y, at.Z, rot.Yaw, true};
+    g_standingPose = {at.X, at.Y, at.Z, rot.Yaw, true, ue_wrap::world_identity::IsInCavesWorld()};
 }
 
 // Client: send the profile -- the player's own save record, the vitals and the pose -- to the host.
@@ -281,11 +287,15 @@ void OnSaveObjectReady(void* saveSlotObject) {
                 "start with the host's effects");
     g_profileApplied = false;
     g_joinPose = {};
+    g_joinProfileFromCaves = false;
     g_joinPlacement = JoinStaysAtHost() ? JoinPlacement::AtHost : JoinPlacement::StartPoint;
+    const std::wstring loadArea = ue_wrap::engine::LoadingSaveArea();
+    const bool inArea = !loadArea.empty() && ::_wcsicmp(loadArea.c_str(), L"main") != 0;
+    const bool saveIsCaves = ::_wcsicmp(loadArea.c_str(), L"caves") == 0;
     namespace N = ue_wrap::profile::name;
     if (!g_hasPendingApply.load(std::memory_order_acquire)) {
         const bool emptied = StartAfresh(saveSlotObject);
-        if (g_joinPlacement == JoinPlacement::StartPoint)
+        if (g_joinPlacement == JoinPlacement::StartPoint && !inArea)
             ue_wrap::vitals::WritePlayerTransform(saveSlotObject, N::kKPPSpawnX, N::kKPPSpawnY,
                                                   N::kKPPSpawnZ, 0.f);
         UE_LOGE("player_inventory[client]: SaveObjectReady with no profile from the host -- %s; this "
@@ -328,8 +338,16 @@ void OnSaveObjectReady(void* saveSlotObject) {
     const auto& pose = prof.pose;
     auto inWorld = [](float c) { return std::isfinite(c) && std::fabs(c) <= coop::net::kMaxCoord; };
     if (alive && pose.valid && inWorld(pose.x) && inWorld(pose.y) && inWorld(pose.z) &&
-        std::isfinite(pose.yaw))
-        g_joinPose = pose;
+        std::isfinite(pose.yaw)) {
+        if (pose.inCaves == saveIsCaves) {
+            g_joinPose = pose;
+        } else {
+            g_joinProfileFromCaves = pose.inCaves;
+            UE_LOGI("player_inventory[client]: saved pose is from %s but joined world is %s -- using safe spawn for target map",
+                    pose.inCaves ? "sl_caves" : "untitled_1",
+                    saveIsCaves ? "sl_caves" : "untitled_1");
+        }
+    }
     // Where the game itself believes this player is: its anti-noclip check falls back there, and
     // in a join capture that is where the HOST stood.
     if (g_joinPlacement != JoinPlacement::AtHost && g_joinPose.valid) g_joinPlacement = JoinPlacement::ProfilePose;
@@ -339,7 +357,8 @@ void OnSaveObjectReady(void* saveSlotObject) {
                                                        g_joinPose.z, g_joinPose.yaw);
     // The start point's own spot (the base bed, shelter_spot) needs the world to find, and the world
     // does not exist yet: the save gets the KPP, and the appearance moves the player to the bed's spot.
-    else if (g_joinPlacement == JoinPlacement::StartPoint)
+    // Never write KPP coords into an area save (e.g. areas/caves.sav).
+    else if (g_joinPlacement == JoinPlacement::StartPoint && !inArea)
         placed = ue_wrap::vitals::WritePlayerTransform(saveSlotObject, N::kKPPSpawnX, N::kKPPSpawnY,
                                                        N::kKPPSpawnZ, 0.f);
     g_profileApplied = true;
@@ -600,15 +619,24 @@ bool HasPendingApply() { return g_hasPendingApply.load(std::memory_order_acquire
 
 void BeginJoinApply() { g_joinApplyArmed.store(true, std::memory_order_release); }
 
-JoinPlacement TakeJoinPlacement(float& x, float& y, float& z, float& yaw) {
+JoinPlacement TakeJoinPlacement(float& x, float& y, float& z, float& yaw, bool* poseInCavesOut) {
     const JoinPlacement at = g_joinPlacement;
     if (at == JoinPlacement::ProfilePose) {
         x = g_joinPose.x; y = g_joinPose.y; z = g_joinPose.z; yaw = g_joinPose.yaw;
+        if (poseInCavesOut) *poseInCavesOut = g_joinPose.inCaves;
+    } else if (poseInCavesOut) {
+        *poseInCavesOut = false;
     }
     // The join's appearance only: a later body in this session is a respawn.
     g_joinPlacement = JoinPlacement::StartPoint;
     g_joinPose = {};
     return at;
+}
+
+bool ConsumeJoinProfileFromCaves() {
+    const bool v = g_joinProfileFromCaves;
+    g_joinProfileFromCaves = false;
+    return v;
 }
 
 void OnDisconnectForSlot(int peerSlot) {
@@ -630,6 +658,7 @@ void OnDisconnect() {
     g_lastItemsHash = 0;
     g_lastSend = Clock::time_point{};
     g_joinPose = {};
+    g_joinProfileFromCaves = false;
     g_joinPlacement = JoinPlacement::StartPoint;
     g_standingPose = {};
     g_oversizeHash = 0;

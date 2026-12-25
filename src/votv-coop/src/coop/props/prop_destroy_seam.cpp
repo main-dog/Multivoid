@@ -25,6 +25,7 @@
 #include "coop/props/prop_echo_suppress.h"
 #include "coop/props/prop_element_tracker.h"
 #include "coop/session/world_load_episode.h"
+#include "coop/world/area_travel_sync.h"  // HostTravelInFlight
 #include "ue_wrap/engine/engine.h"  // IsChildActor
 #include "ue_wrap/core/game_thread.h"
 #include "ue_wrap/core/log.h"
@@ -122,6 +123,10 @@ void DestroySeamBody(void* self, HandView handView) {
     PT::UnmarkKnownKeyedProp(self);
     coop::woodchipper_sync::NoteDestroyed(self);   // the host's chipper table loses a chipper that left the world
     if (!s->connected()) return;
+    if (s->role() == coop::net::Role::Host &&
+        (coop::area_travel_sync::HostTravelInFlight() || !s->AnyWorldReadyPeer())) {
+        return;
+    }
     if (coop::prop_echo_suppress::IsIncomingDestroy(self)) {
         UE_LOGI("grab_hook[destroy-seam]: actor %p was wire-received destroy -- skip rebroadcast",
                 self);

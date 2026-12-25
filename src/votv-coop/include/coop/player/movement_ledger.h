@@ -108,6 +108,13 @@ void Tick(coop::net::Session& session);
 
 // Lifecycle.
 
+// Re-arm every slot row after an authorized area travel so the next pose re-anchors cleanly
+// without logging a false teleport discontinuity.
+void ResetAllForAreaTravel();
+
+// End the authorized area-travel grace window for `slot` once it announces ClientWorldReady.
+void ClearAreaTravelGrace(int slot);
+
 // Wipes every row and runs the selftest. No OnSessionStop counterpart: a teardown sweep is the
 // wrong layer for staleness, since a slot recycles with no absence between and there is no
 // teardown edge in the case that matters. Both readers refuse a stale generation instead, which

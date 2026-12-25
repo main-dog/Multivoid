@@ -567,11 +567,21 @@ void Tick(coop::net::Session& session) {
             namespace PIS = coop::player_inventory_sync;
             float x = 0, y = 0, z = 0, yaw = 0;
             switch (PIS::TakeJoinPlacement(x, y, z, yaw)) {
-            case PIS::JoinPlacement::ProfilePose:
-                coop::teleport_client::ApplyLocally({x, y, z, 0.f, yaw, 0.f});
-                UE_LOGI("net_pump: CLIENT spawn -> the profile's pose (%.0f, %.0f, %.0f) yaw=%.0f",
-                        x, y, z, yaw);
+            case PIS::JoinPlacement::ProfilePose: {
+                bool poseInCaves = false;
+                if (PIS::TakeJoinPlacement(x, y, z, yaw, &poseInCaves) == PIS::JoinPlacement::ProfilePose) {
+                    if (poseInCaves != ue_wrap::world_identity::IsInCavesWorld()) {
+                        g_startPointOwed = true;
+                        UE_LOGW("net_pump: CLIENT profile pose map mismatch (poseInCaves=%d worldInCaves=%d) -- using safe spawn instead",
+                                poseInCaves ? 1 : 0, ue_wrap::world_identity::IsInCavesWorld() ? 1 : 0);
+                    } else {
+                        coop::teleport_client::ApplyLocally({x, y, z, 0.f, yaw, 0.f});
+                        UE_LOGI("net_pump: CLIENT spawn -> the profile's pose (%.0f, %.0f, %.0f) yaw=%.0f",
+                                x, y, z, yaw);
+                    }
+                }
                 break;
+            }
             case PIS::JoinPlacement::AtHost:
                 UE_LOGI("net_pump: CLIENT spawn -> left where the transferred save put it, the host's "
                         "position (join_at_host)");
@@ -586,10 +596,56 @@ void Tick(coop::net::Session& session) {
     if (g_startPointOwed && g_netLocal.Raw() && IsInAnnouncedWorld(g_netLocal.Raw())) {
         g_startPointOwed = false;
         if (ue_wrap::world_identity::IsInCavesWorld()) {
-            UE_LOGI("net_pump: CLIENT joined into sl_caves -- keeping cave spawn (skipping base start-point teleport)");
-        } else if (coop::area_travel_sync::ConsumeRecentAreaReturnToMain()) {
-            // Returning from sl_caves: place beside the host puppet if known, else right outside
-            // the cave entrance area_transition_C (never warp 1.2 km to KPP / base bed).
+            // Keep cave spawn unless stranded far from host (e.g. near KPP coordinates).
+            ue_wrap::FVector cur{};
+            bool stranded = false;
+            const bool haveCur = ue_wrap::engine::TryGetActorLocation(g_netLocal.Raw(), cur);
+            if (haveCur) {
+                const float kdx = cur.X - P::name::kKPPSpawnX;
+                const float kdy = cur.Y - P::name::kKPPSpawnY;
+                if (kdx * kdx + kdy * kdy < 5000.f * 5000.f) stranded = true;
+            }
+            ue_wrap::FVector dest{};
+            bool placed = false;
+            if (coop::RemotePlayer* hostP = coop::players::Registry::Get().Puppet(0); hostP && hostP->valid()) {
+                ue_wrap::FVector hp{};
+                if (hostP->TryGetLocation(hp)) {
+                    if (haveCur) {
+                        const float hdx = cur.X - hp.X;
+                        const float hdy = cur.Y - hp.Y;
+                        const float hdz = cur.Z - hp.Z;
+                        if (hdx * hdx + hdy * hdy + hdz * hdz > 50000.f * 50000.f) stranded = true;
+                    }
+                    if (stranded) {
+                        dest = {hp.X + 80.f, hp.Y, hp.Z + 20.f};
+                        placed = true;
+                    }
+                }
+            }
+            if (stranded && !placed) {
+                for (void* ao : ue_wrap::reflection::FindObjectsByClass(L"area_out_C")) {
+                    if (!ao || !ue_wrap::reflection::IsLive(ao) ||
+                        ue_wrap::reflection::NameStartsWith(ue_wrap::reflection::NameOf(ao), L"Default__")) continue;
+                    ue_wrap::FVector ap{};
+                    if (ue_wrap::engine::TryGetActorLocation(ao, ap)) {
+                        dest = {ap.X, ap.Y, ap.Z + 50.f};
+                        placed = true;
+                        break;
+                    }
+                }
+            }
+            if (placed) {
+                coop::teleport_client::ApplyLocally({dest.X, dest.Y, dest.Z, 0.f, 0.f, 0.f});
+                UE_LOGI("net_pump: CLIENT joined into sl_caves (was stranded) -- placed safely at (%.0f, %.0f, %.0f)",
+                        dest.X, dest.Y, dest.Z);
+            } else {
+                UE_LOGI("net_pump: CLIENT joined into sl_caves -- keeping cave spawn (skipping base start-point teleport)");
+            }
+        } else if (coop::area_travel_sync::ConsumeRecentAreaReturnToMain() ||
+                   coop::player_inventory_sync::ConsumeJoinProfileFromCaves()) {
+            // Returning from sl_caves (or joining main with a caves profile): place beside the host
+            // puppet if known, else right outside the cave entrance area_transition_C targeting sl_caves,
+            // else shelter_spot (never warp blindly to KPP or an arbitrary area_transition_C).
             ue_wrap::FVector dest{};
             bool placed = false;
             if (coop::RemotePlayer* hostP = coop::players::Registry::Get().Puppet(0); hostP && hostP->valid()) {
@@ -600,24 +656,23 @@ void Tick(coop::net::Session& session) {
                 }
             }
             if (!placed) {
-                for (void* at : ue_wrap::reflection::FindObjectsByClass(L"area_transition_C")) {
-                    if (!at || !ue_wrap::reflection::IsLive(at) ||
-                        ue_wrap::reflection::NameStartsWith(ue_wrap::reflection::NameOf(at), L"Default__")) continue;
-                    ue_wrap::FVector ap{};
-                    if (ue_wrap::engine::TryGetActorLocation(at, ap)) {
-                        dest = {ap.X, ap.Y + 220.f, ap.Z + 50.f};
-                        placed = true;
-                        break;
-                    }
+                ue_wrap::FVector ap{};
+                if (coop::area_travel_sync::FindTransitionToCaves(ap)) {
+                    dest = {ap.X, ap.Y + 220.f, ap.Z + 50.f};
+                    placed = true;
                 }
             }
-            if (placed) {
-                coop::teleport_client::ApplyLocally({dest.X, dest.Y, dest.Z, 0.f, -90.f, 0.f});
+            if (!placed) {
+                const coop::shelter_spot::Target t = coop::shelter_spot::Choose(g_netLocal.Raw());
+                dest = {t.x, t.y, t.z};
+                placed = true;
+                UE_LOGI("net_pump: CLIENT returned from caves -- no host/cave-exit ref, falling back to %s (%.0f, %.0f, %.0f)",
+                        coop::shelter_spot::KindName(t.kind), dest.X, dest.Y, dest.Z);
+            } else {
                 UE_LOGI("net_pump: CLIENT returned from caves -- placed near cave exit / host (%.0f, %.0f, %.0f)",
                         dest.X, dest.Y, dest.Z);
-            } else {
-                UE_LOGI("net_pump: CLIENT returned from caves -- keeping save position (no host/exit ref)");
             }
+            coop::teleport_client::ApplyLocally({dest.X, dest.Y, dest.Z, 0.f, -90.f, 0.f});
         } else {
         int32_t hour = 0, minute = 0, day = 0;
         const bool dayRead = ue_wrap::daynightcycle::ReadSavedTime(hour, minute, day);

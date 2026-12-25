@@ -614,6 +614,7 @@ inline constexpr RefFn kRefFns[] = {
     {L"treehouse_c", L"tryspawnpigshooter", L"treehouse_c.tryspawnpigshooter", 0x6a2d5d90ab51fa2dull, 0x9a5841be7081e0f5ull},
     {L"treehouse_c", L"tryspawntankshooter", L"treehouse_c.tryspawntankshooter", 0x2d6e4d31b5b97befull, 0x4a6aae51d1019a8eull},
     {L"trigger_box_c", L"bndevt__box_k2node_componentboundevent_0_componentbeginoverlapsignature__delegatesignature", L"trigger_box_c.bndevt__box_k2node_componentboundevent_0_componentbeginoverlapsignature__delegatesignature", 0x068571522f5f0453ull, 0x457ed27f181f0545ull},
+    {L"trigger_box_n_c", L"bndevt__box_k2node_componentboundevent_0_componentbeginoverlapsignature__delegatesignature", L"trigger_box_n_c.bndevt__box_k2node_componentboundevent_0_componentbeginoverlapsignature__delegatesignature", 0x068571522f5f0453ull, 0x8c0812ad7197c672ull},
     {L"trigger_box_openmaptransition_c", L"bndevt__box_k2node_componentboundevent_0_componentbeginoverlapsignature__delegatesignature", nullptr, 0, 0},
     {L"trigger_jamdoor_c", L"runtrigger", L"trigger_jamdoor_c.runtrigger", 0xce1a7ca786fd2555ull, 0xa349083590787d70ull},
     {L"trigger_lightroot_c", L"setactive", L"trigger_lightroot_c.setactive", 0xce3f17b60ff0e916ull, 0x9351c0cd367de77bull},

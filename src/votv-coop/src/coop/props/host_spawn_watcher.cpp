@@ -20,6 +20,7 @@
 #include "coop/props/prop_wire_parity.h"         // PhysFlagsOf (frozen, static and sleep)
 #include "coop/props/remote_prop_spawn.h"
 #include "coop/session/host_world_settle.h"  // Settled: the host's start-up births are not live edits
+#include "coop/world/area_travel_sync.h"  // HostTravelInFlight
 #include "coop/props/join_membership_sweep.h"  // the join claim and sweep
 #include "ue_wrap/core/game_thread.h"
 #include "ue_wrap/core/hot_path_guard.h"  // UE_ASSERT_GAME_THREAD
@@ -240,9 +241,9 @@ void OnFinishSpawnFunc(void* /*context*/, void* /*srcObj*/, void* result) {
     auto* s = LoadSession();
     if (!s || !s->connected()) return;
     if (s->role() != coop::net::Role::Host) return;        // host-only broadcaster
-    // The host's own world start-up is not a live edit: the game makes the level's props then, and the
+    // The host's own world start-up or area travel is not a live edit: the game makes the level's props then, and the
     // join's capture, held until the world has settled, expresses them as they stand.
-    if (!coop::host_world_settle::Settled() && !s->AnyWorldReadyPeer()) return;
+    if (coop::area_travel_sync::HostTravelInFlight() || !coop::host_world_settle::Settled()) return;
     void* actor = result;
     if (!actor || !R::IsLive(actor)) return;
     // Wire and display mirror spawns are marked before the finish and never enqueued, since
@@ -473,6 +474,16 @@ void OnDisconnect() {
     g_watched.clear();
     g_pendingFinished.clear();
     g_session.store(nullptr, std::memory_order_release);
+}
+
+void OnWorldChange() {
+    const size_t pend = g_pendingFinished.size();
+    const size_t watch = g_watched.size();
+    g_watched.clear();
+    g_pendingFinished.clear();
+    if (pend > 0 || watch > 0)
+        UE_LOGI("host_spawn_watcher: world-change cleared %zu pending birth(s) and %zu watched prop(s)",
+                pend, watch);
 }
 
 }  // namespace coop::host_spawn_watcher

@@ -127,6 +127,10 @@ void* ResolveLiveActorByEid(uint32_t eid);
 // normal physics state. Safe when not holding.
 void ForceRelease();
 
+// World-swap cleanup (client): clear drives/holds/destroys and drain stale old-world Prop mirrors
+// without touching dead actors. Game thread.
+void OnWorldChange();
+
 // The per-slot variant for a partial disconnect, one peer dropping mid-session while others
 // stay: without it that peer's held prop stays kinematically frozen on the remaining peers,
 // with no poses to move it and no release to re-enable physics. Safe when the slot has no

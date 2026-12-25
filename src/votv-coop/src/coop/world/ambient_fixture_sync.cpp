@@ -249,6 +249,10 @@ void HostPass(coop::net::Session& s) {
     for (auto it = g_known.begin(); it != g_known.end();) {
         void* obj = it->first;
         Known& k = it->second;
+        if (!R::IsLiveByIndex(obj, k.index)) {
+            it = g_known.erase(it);
+            continue;
+        }
         k.pendingSlots &= connected;
         ++it;
         if (!k.placed && !ReadPlace(obj, k)) {
@@ -585,14 +589,38 @@ Counters Read() { return g_counters; }
 void QueueConnectBroadcastForSlot(int slot) {
     if (slot <= 0 || slot >= coop::players::kMaxPeers) return;
     const uint32_t bit = 1u << slot;
-    for (auto& kv : g_known) {
-        Known& k = kv.second;
-        if (k.wire.family == fam::kBranch && !k.keyKnown) continue;
+    for (auto it = g_known.begin(); it != g_known.end();) {
+        if (!R::IsLiveByIndex(it->first, it->second.index)) {
+            it = g_known.erase(it);
+            continue;
+        }
+        Known& k = it->second;
+        if (k.wire.family == fam::kBranch && !k.keyKnown) {
+            ++it;
+            continue;
+        }
         k.pendingSlots |= bit;
         k.holdUntil = 0;
+        ++it;
     }
     g_censusSlots |= bit;
     g_work = true;
+}
+
+void OnWorldChange() {
+    g_known.clear();
+    g_work = false;
+    g_censusSlots = 0;
+    g_ends.clear();
+    g_events.clear();
+    g_inbox.clear();
+    g_copies.clear();
+    g_spawned.clear();
+    g_loadCandidates.clear();
+    g_loaded.clear();
+    g_loadedRead = false;
+    g_retryNest = false;
+    g_anyWant = false;
 }
 
 void OnDisconnect() {

@@ -25,6 +25,7 @@
 #include "coop/props/container_writer_watch.h"   // ExtractInFlight -- mark an extraction birth
 #include "coop/props/container_birth.h"           // a thrown container's birth slice
 #include "coop/session/world_load_episode.h"  // InEpisode (quiet during the join loadObjects churn)
+#include "coop/world/area_travel_sync.h"  // ClientTravelInFlight
 #include "ue_wrap/core/call.h"                   // ParamFrame + Call (setKey on the host re-spawn)
 #include "ue_wrap/core/cached_obj_ref.h"          // dev::LastClientPlaceSpawn
 #include "ue_wrap/engine/engine.h"                 // BeginDeferredSpawn/FinishDeferredSpawn/SetActorScale3D
@@ -172,6 +173,7 @@ void OnClientFinishSpawn(void* /*context*/, void* /*srcObj*/, void* result) {
     // suppressed one is lost for the session. Measured: the player's birth crossed while three
     // churn births in the following second were still refused.
     if (!playerAuthored) {
+        if (coop::area_travel_sync::ClientTravelInFlight()) return;
         if (coop::world_load_episode::InEpisode()) return;  // quiet during the join loadObjects churn
         if (coop::world_load_episode::InReconcileWindow() &&
             coop::world_load_episode::ReconcileWindowIsLoadKind()) {
@@ -702,6 +704,19 @@ void Reset() {
     g_parkedKeys.clear();
     g_parkFifo.clear();
     g_lastPlace.Reset();
+}
+
+void OnWorldChange() {
+    UE_ASSERT_GAME_THREAD("prop_drop_intent::OnWorldChange");
+    const size_t dropped = g_pending.size();
+    const size_t parked = g_parkedKeys.size();
+    g_pending.clear();
+    g_parkedKeys.clear();
+    g_parkFifo.clear();
+    g_lastPlace.Reset();
+    if (dropped > 0 || parked > 0)
+        UE_LOGI("prop_drop_intent: world-change cleared %zu pending place(s) and %zu parked key(s)",
+                dropped, parked);
 }
 
 namespace dev {

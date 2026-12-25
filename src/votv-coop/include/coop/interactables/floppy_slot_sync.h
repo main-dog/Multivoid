@@ -60,6 +60,9 @@ void DevClaimLaptopNow();
 // recycles that slot.
 void OnPeerGone(uint8_t senderSlot);
 
+// Clear per-world slot shadows, retries, and awaiting claims across an area travel. Game thread.
+void OnWorldChange();
+
 void OnDisconnect();
 
 }  // namespace coop::floppy_slot_sync

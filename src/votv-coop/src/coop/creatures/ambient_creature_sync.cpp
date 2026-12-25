@@ -170,6 +170,10 @@ void HostTick(coop::net::Session& s) {
     bool held = false;
     for (auto it = g_trees.begin(); it != g_trees.end();) {
         Tree& t = it->second;
+        if (!R::IsLiveByIndex(it->first, t.index)) {
+            it = g_trees.erase(it);
+            continue;
+        }
         t.pendingSlots &= connected;  // a joiner that left is owed nothing
         if (t.dirty && !SendTree(s, it->first, t)) held = true;
         ++it;
@@ -261,11 +265,24 @@ void OnTreeState(const coop::net::AmbientTreeStatePayload& p) {
 
 void QueueConnectBroadcastForSlot(int slot) {
     if (slot <= 0 || slot >= coop::players::kMaxPeers) return;
-    for (auto& kv : g_trees) {
-        kv.second.pendingSlots |= 1u << slot;
-        kv.second.dirty = true;
+    for (auto it = g_trees.begin(); it != g_trees.end();) {
+        if (!R::IsLiveByIndex(it->first, it->second.index)) {
+            it = g_trees.erase(it);
+            continue;
+        }
+        it->second.pendingSlots |= 1u << slot;
+        it->second.dirty = true;
+        ++it;
     }
     g_anyDirty = !g_trees.empty();
+}
+
+void OnWorldChange() {
+    g_trees.clear();
+    g_anyDirty = false;
+    g_want.clear();
+    g_recheck = false;
+    g_events.clear();
 }
 
 Counters Read() { return g_counters; }

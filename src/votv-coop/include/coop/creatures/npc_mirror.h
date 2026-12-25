@@ -69,6 +69,10 @@ void DrainClientMirrors();
 // host eid, since the receivers early-return on a stale Element at that id. Game thread only.
 void PruneDeadClientMirrors();
 
+// Stronger world-swap teardown: drop every client mirror whose actor is dead OR lives in a world
+// other than the current one. Release only, no destroy. Game thread only.
+void PruneOldWorldClientMirrors();
+
 // Client-side reconciliation: destroy every live allowlisted NPC actor on this client that is
 // not a host-streamed mirror. Such an actor is a ghost: a save-load NPC that spawned before the
 // suppressor armed (a save-transfer join loads the host's save, with its NPCs, before the

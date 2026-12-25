@@ -134,7 +134,7 @@ void ListTrees(std::vector<void*>& out) { Collect(P::name::NpcClass_WalkingTree,
 
 bool ReadTree(void* tree, float& scale, bool& landed) {
     void* mesh = ComponentAt(tree, g_staticMesh);
-    if (!mesh) return false;
+    if (!mesh || !R::IsLive(mesh)) return false;
     void* scaleFn = R::FindDispatchFunctionCached(R::ClassOf(mesh), L"K2_GetComponentScale");
     void* visibleFn = R::FindDispatchFunctionCached(R::ClassOf(mesh), L"IsVisible");
     if (!scaleFn || !visibleFn) return false;

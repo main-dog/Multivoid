@@ -42,4 +42,7 @@ Counters Read();
 // The lane's state ends with the session.
 void OnDisconnect();
 
+// Clear stale per-world tree caches across an area travel (session stays live).
+void OnWorldChange();
+
 }  // namespace coop::ambient_creature_sync

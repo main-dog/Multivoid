@@ -71,4 +71,7 @@ size_t PendingCapDrops();
 // ambient spawns. Net disconnect.
 void OnDisconnect();
 
+// Clear stale pending births and ambient death-watches across a host world swap (session stays live).
+void OnWorldChange();
+
 }  // namespace coop::host_spawn_watcher

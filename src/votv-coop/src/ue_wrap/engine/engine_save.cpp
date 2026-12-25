@@ -17,11 +17,14 @@
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/sdk_profile.h"
+#include "ue_wrap/engine/actor_end_play.h"
 #include "ue_wrap/engine/save_folder.h"
 #include "ue_wrap/engine/world_identity.h"
 #include "ue_wrap/world/game_mode.h"
 #include "ue_wrap/world/game_rules.h"
 #include "ue_wrap/world/world_singleton.h"
+
+#include <windows.h>
 
 #include <cmath>
 #include <cstdint>
@@ -63,6 +66,10 @@ std::wstring g_loadedSlotName;  // what setSaveSlotObject is told is loaded: "ma
 void* g_campaignWorld = nullptr;
 int32_t g_campaignWorldIdx = -1;
 bool g_areaSwapped = false;  // createAreaSlot ran for this campaign
+void*    g_bootWaitWorld = nullptr;
+uint64_t g_bootWaitWorldAtMs = 0;
+uint64_t g_bootWaitStartMs = 0;
+bool     g_bootWaitLogged = false;
 
 // StartFreshGame's campaign identity. No folder carries it, and setSaveSlotObject is told no slot
 // is loaded, so the game's own save (saveSlot_C::save returns on an empty loadedSlotName) never
@@ -86,6 +93,12 @@ std::wstring ReadFString(void* obj, const wchar_t* prop) {
     if (off < 0) return {};
     const R::FString& s = *reinterpret_cast<const R::FString*>(reinterpret_cast<uint8_t*>(obj) + off);
     return (s.Data && s.Num > 1) ? std::wstring(s.Data, s.Data + (s.Num - 1)) : std::wstring();
+}
+
+void* ObjectField(void* obj, const wchar_t* prop) {
+    void* cls = obj ? R::ClassOf(obj) : nullptr;
+    const int32_t off = cls ? R::FindPropertyOffset(cls, prop) : -1;
+    return off >= 0 ? *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(obj) + off) : nullptr;
 }
 
 // An FName property: its address, or null when the class does not declare it.
@@ -138,6 +151,54 @@ void ResetCampaign() {
     g_campaignWorld = nullptr;
     g_campaignWorldIdx = -1;
     g_areaSwapped = false;
+    g_bootWaitWorld = nullptr;
+    g_bootWaitWorldAtMs = 0;
+    g_bootWaitStartMs = 0;
+    g_bootWaitLogged = false;
+}
+
+// Wait for preLoad to finish moving into a settled menu world before registering save objects and
+// issuing `open`. The menu's mainGamemode_C::BeginPlay clears the GameInstance's save fields, so
+// issuing RegisterSave + `open` before it finishes leaves the gameplay map with null metadata and
+// an empty folderSlotName. Bounded at 12 s so an OMEGA-blocked fresh install never deadlocks.
+bool MenuWorldReadyForBoot(void* curWorld, const char* who) {
+    if (ue_wrap::world_identity::Degraded()) return true;
+    if (!curWorld || !R::IsLive(curWorld)) {
+        if (!g_bootWaitLogged) {
+            UE_LOGI("engine: %s -- deferring open: no live current world yet (mid-boot/LoadMap)", who);
+            g_bootWaitLogged = true;
+        }
+        return false;
+    }
+    const uint64_t now = ::GetTickCount64();
+    if (g_bootWaitStartMs == 0) g_bootWaitStartMs = now;
+    if (curWorld != g_bootWaitWorld) {
+        g_bootWaitWorld = curWorld;
+        g_bootWaitWorldAtMs = now;
+        g_bootWaitLogged = false;
+    }
+    const R::FName wn = R::NameOf(curWorld);
+    const bool isPreLoad = R::NameEquals(wn, L"preLoad");
+    const bool isMenu = R::NameEquals(wn, L"menu");
+    void* gm = world_singleton::Gamemode();
+    const bool gmBegun = (gm != nullptr) && ue_wrap::actor_end_play::HasBegunPlay(gm);
+    void* menuWidget = (isMenu && gm) ? ObjectField(gm, L"pause_mainMenu") : nullptr;
+    const bool menuWidgetReady = !isMenu || (menuWidget != nullptr && R::IsLive(menuWidget));
+    const uint64_t worldAgeMs = now - g_bootWaitWorldAtMs;
+    if (!isPreLoad && gmBegun && menuWidgetReady && (!isMenu || worldAgeMs >= 500))
+        return true;
+    if (now - g_bootWaitStartMs >= 12000) {
+        UE_LOGW("engine: %s -- menu-settle wait timed out after 12s (world='%ls' gm=%p begun=%d menuWidget=%p); proceeding",
+                who, R::ToString(wn).c_str(), gm, gmBegun ? 1 : 0, menuWidget);
+        return true;
+    }
+    if (!g_bootWaitLogged) {
+        UE_LOGI("engine: %s -- deferring open while world '%ls' settles (gm=%p begun=%d menuWidget=%p age=%llu ms)",
+                who, R::ToString(wn).c_str(), gm, gmBegun ? 1 : 0, menuWidget,
+                static_cast<unsigned long long>(worldAgeMs));
+        g_bootWaitLogged = true;
+    }
+    return false;
 }
 
 // The campaign scope of the cache, one owner: called at the top of the boot phase with the target
@@ -261,6 +322,12 @@ void RegisterSave(void* gi, void* save, const std::wstring& slotName, const std:
     f.Set<void*>(L"metadataObject", metadata);
     f.Set<void*>(L"save_persistent", persistent);
     Call(gi, f);
+    void* gotMeta = ObjectField(gi, L"metadataObject");
+    const std::wstring gotFolder = ReadFString(gi, L"folderSlotName");
+    if ((metadata && gotMeta != metadata) || (!folder.empty() && gotFolder != folder)) {
+        UE_LOGE("engine: %s -- RegisterSave readback mismatch (want meta=%p folder='%ls', got meta=%p folder='%ls')",
+                who, metadata, folder.c_str(), gotMeta, gotFolder.c_str());
+    }
 }
 
 // The save's day handed to the gamemode, as tryLaunch does: mainGameInstance.startDay =
@@ -347,7 +414,11 @@ void TravelTo(void* gi, void* metadata, const std::wstring& level, bool isBaseLe
     else UE_LOGW("engine: %s -- loadObjectsFromSlot unresolved; the save's objects will not load", who);
 
     const std::wstring openCmd = L"open " + level;
-    UE_LOGI("engine: %s -- at preLoad/menu; (re)issuing '%ls'", who, openCmd.c_str());
+    void* curWorld = ue_wrap::world_identity::CurrentWorld();
+    const std::wstring curWorldName =
+        (curWorld && R::IsLive(curWorld)) ? R::ToString(R::NameOf(curWorld)) : std::wstring(L"<null>");
+    UE_LOGI("engine: %s -- at preLoad/menu (world='%ls'); (re)issuing '%ls'", who,
+            curWorldName.c_str(), openCmd.c_str());
     ExecuteConsoleCommand(openCmd.c_str());
 }
 
@@ -402,6 +473,7 @@ bool LoadStorySave(const wchar_t* folderName, int forceGameMode) {
     const BootWorldView w = SurveyBootWorld("LoadStorySave");
     if (w.inGameplay) return true;
     if (w.gameplayLoading) return false;  // in/loading the gameplay world -> wait, no re-open
+    if (!MenuWorldReadyForBoot(w.curWorld, "LoadStorySave")) return false;
 
     const std::wstring folder(folderName);
     ValidateCachedSaveForCampaign(folder, w.curWorld);
@@ -505,6 +577,10 @@ void ResetCachedSave() {
     ResetCampaign();
 }
 
+std::wstring LoadingSaveArea() {
+    return g_loadedSlotName;
+}
+
 void SetSaveObjectReadyHook(SaveObjectReadyHook hook) {
     // Idempotent: the inventory layer re-calls this every pump tick, so it acts and logs only when
     // the hook changes.
@@ -522,6 +598,7 @@ bool StartFreshGame(int gameMode) {
     const BootWorldView w = SurveyBootWorld("StartFreshGame");
     if (w.inGameplay) return true;
     if (w.gameplayLoading) return false;  // in/loading the gameplay world -> wait, no re-open
+    if (!MenuWorldReadyForBoot(w.curWorld, "StartFreshGame")) return false;
 
     ValidateCachedSaveForCampaign(kFreshCampaign, w.curWorld);
     void* gi = world_singleton::GameInstance();

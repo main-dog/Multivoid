@@ -32,6 +32,7 @@
 #include "coop/save/save_indicator_suppress.h"  // detect the SAVED HUD across the join scratch save
 #include "coop/save/save_scratch.h"  // where the joiner's copy and the host's capture live
 #include "coop/save/slot_file_read.h"  // the torn-read guard and the stream's CRC
+#include "coop/world/area_travel_sync.h"  // HostTravelInFlight
 #include "ue_wrap/engine/engine.h"      // the host's current prop position
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/actors/prop.h"        // IsChipPile: a grabbed clump belongs to the convert stream
@@ -324,6 +325,7 @@ void BeginSink_(const uint8_t* data, int len) {
 // the identity layer cannot read at all (Degraded) and a world of another kind (the menu) wait for nothing.
 bool HostWorldComingIn_() {
     namespace WI = ue_wrap::world_identity;
+    if (coop::area_travel_sync::HostTravelInFlight()) return true;
     if (WI::Degraded()) return false;
     if (WI::CurrentWorldKind() == WI::WorldKind::Other) return false;
     return !ue_wrap::world_singleton::Gamemode() || !coop::host_world_settle::Settled();

@@ -25,6 +25,7 @@ namespace coop::player_profile {
 struct Pose {
     float x = 0, y = 0, z = 0, yaw = 0;
     bool  valid = false;
+    bool  inCaves = false;
 };
 
 struct Profile {

@@ -55,6 +55,8 @@ UE_FACT_FN(kRowPuppetMapTransition, "puppet_identity", L"trigger_box_openMapTran
            L"BndEvt__Box_K2Node_ComponentBoundEvent_0_ComponentBeginOverlapSignature__DelegateSignature", Declared);
 UE_FACT_FN(kRowPuppetBoxMark, "puppet_identity", L"trigger_box_C",
            L"BndEvt__Box_K2Node_ComponentBoundEvent_0_ComponentBeginOverlapSignature__DelegateSignature", Declared);
+UE_FACT_FN(kRowPuppetBoxNMark, "puppet_identity", L"trigger_box_N_C",
+           L"BndEvt__Box_K2Node_ComponentBoundEvent_0_ComponentBeginOverlapSignature__DelegateSignature", Declared);
 UE_FACT_FN(kRowPuppetRunTriggerOpenLevel, "puppet_identity", L"trigger_openLevel_C", L"runTrigger", Declared);
 UE_FACT_FN(kRowPuppetRunTriggerSpikes, "puppet_identity", L"tutorWall_spikes_C", L"runTrigger", Declared);
 UE_FACT_FN(kRowPuppetDreamClimb, "puppet_identity", L"dream_climb_C",
@@ -104,6 +106,7 @@ const Watch kWatches[] = {
     {&kRowPuppetDreamBoulder, kDreamBoulder, &OnWholePre, nullptr},
     {&kRowPuppetMapTransition, kMapTransition, &OnWholePre, nullptr},
     {&kRowPuppetBoxMark, kRowCount, &OnBoxMarkPre, nullptr},
+    {&kRowPuppetBoxNMark, kRowCount, &OnBoxMarkPre, nullptr},
     {&kRowPuppetRunTriggerOpenLevel, kTriggerOpenLevel, &OnRunTriggerPre, nullptr},
     {&kRowPuppetRunTriggerSpikes, kTriggerSpikes, &OnRunTriggerPre, nullptr},
     {&kRowPuppetDreamClimb, kDreamClimb, &OnWholePre, nullptr},
@@ -115,7 +118,7 @@ const Watch kWatches[] = {
     {&kRowPuppetSkullzone, kSkullzone, &OnWholePre, nullptr},
 };
 constexpr int kWatchCount = static_cast<int>(sizeof(kWatches) / sizeof(kWatches[0]));
-static_assert(kWatchCount == 19, "nineteen name watches: seventeen stubs and two runTrigger bodies");
+static_assert(kWatchCount == 20, "twenty name watches: sixteen stubs, two box marks, and two runTrigger bodies");
 
 constexpr int kPiTagBase = 0x50490000;  // 'PI' and the watch's index
 
@@ -161,12 +164,15 @@ bool OnHost() {
 constexpr uint64_t kNoVersion = UINT64_MAX;
 uint64_t g_resolvedVer = kNoVersion;
 void*    g_boxCls = nullptr;
+void*    g_boxNCls = nullptr;
 void*    g_gruntCls = nullptr;
 void*    g_wispPCls = nullptr;
 uint64_t g_boxListing = 0;
+uint64_t g_boxNListing = 0;
 uint64_t g_gruntListing = 0;
 uint64_t g_wispPListing = 0;
 void*    g_boxStub = nullptr;
+void*    g_boxNStub = nullptr;
 void*    g_gruntStub = nullptr;
 void*    g_wispPStub = nullptr;
 int      g_gen = 0;  // moves with each resolve that looked at anything
@@ -214,7 +220,8 @@ sg::Verdict OnBoxMarkPre(const sg::Call& call) {
 
 // The two targets of the box that leave the level or the game. The box's other targets run on.
 sg::Verdict OnRunTriggerPre(const sg::Call& call) {
-    if (!InScope(g_boxStub, g_boxCls, g_boxListing)) return sg::Verdict::Run;
+    if (!InScope(g_boxStub, g_boxCls, g_boxListing) &&
+        !InScope(g_boxNStub, g_boxNCls, g_boxNListing)) return sg::Verdict::Run;
     const int index = call.tag - kPiTagBase;
     if (index < 0 || index >= kWatchCount) return sg::Verdict::Run;
     NoteRefused(kWatches[index].counter, nullptr);
@@ -318,8 +325,9 @@ bool ResolveStub(const wchar_t* clsName, const ue_wrap::facts::Function& row, vo
 void ResolveWorld() {
     const uint64_t ver = OI::ClassUnlistVersion();
     bool moved = false;
-    if (ver != g_resolvedVer || !g_boxCls || !g_gruntCls || !g_wispPCls) {
+    if (ver != g_resolvedVer || !g_boxCls || !g_boxNCls || !g_gruntCls || !g_wispPCls) {
         moved |= ResolveStub(L"trigger_box_C", kRowPuppetBoxMark, g_boxCls, g_boxListing, g_boxStub);
+        moved |= ResolveStub(L"trigger_box_N_C", kRowPuppetBoxNMark, g_boxNCls, g_boxNListing, g_boxNStub);
         moved |= ResolveStub(L"prop_grunt_C", kRowPuppetGruntMark, g_gruntCls, g_gruntListing, g_gruntStub);
         moved |= ResolveStub(L"wisp_p_C", kRowPuppetWispP, g_wispPCls, g_wispPListing, g_wispPStub);
         g_resolvedVer = ver;
@@ -400,9 +408,9 @@ void OnDisconnect() {
         if (counters[i].refused)
             UE_LOGI("[PI] session end -- %s refused %u call(s) since the process started", counters[i].row,
                     static_cast<unsigned>(counters[i].refused));
-    g_boxCls = g_gruntCls = g_wispPCls = nullptr;
-    g_boxListing = g_gruntListing = g_wispPListing = 0;
-    g_boxStub = g_gruntStub = g_wispPStub = nullptr;
+    g_boxCls = g_boxNCls = g_gruntCls = g_wispPCls = nullptr;
+    g_boxListing = g_boxNListing = g_gruntListing = g_wispPListing = 0;
+    g_boxStub = g_boxNStub = g_gruntStub = g_wispPStub = nullptr;
     g_resolvedVer = kNoVersion;
     g_logged = 0;
     scan::Clear();

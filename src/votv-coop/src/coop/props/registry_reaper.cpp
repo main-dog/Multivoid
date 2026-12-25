@@ -209,6 +209,10 @@ bool Tick(coop::net::Session& session) {
             if (session.role() != coop::net::Role::Host) return;
             for (int slot = 1; slot < coop::players::kMaxPeers; ++slot) {
                 if (session.IsSlotReady(slot)) {
+                    if (coop::prop_snapshot::HasSnapshotFor(slot)) {
+                        UE_LOGI("net_pump: skipping duplicate re-snapshot for slot %d (snapshot already active)", slot);
+                        continue;
+                    }
                     // A world-ready peer only: a joiner still loading is gated by its own announce,
                     // and a gate opened earlier would hold the pre-world kinds it must receive.
                     // Not MTA's shape: a joined player is never un-joined there (SetJoined is one-way,
@@ -268,8 +272,8 @@ bool Tick(coop::net::Session& session) {
                     UE_LOGI("net_pump: post-purge re-seed re-bound %d unbound save-native(s) (chip by position, "
                             "kerfur by key; 09:54 orphan window closed at the re-seed edge, not the late sweep)", rebound);
             }
-            coop::area_travel_sync::OnWorldReseeded(session, world);
-            if (added > 0) retriggerReadySlots();
+            const bool areaTravelCompleted = coop::area_travel_sync::OnWorldReseeded(session, world);
+            if (!areaTravelCompleted && added > 0) retriggerReadySlots();
             // The client re-announces world-ready, so the host re-replays its state into the new
             // world (re-binding the keyless piles to host eids), only if the world swapped.
             maybeReAnnounce();
@@ -289,8 +293,8 @@ bool Tick(coop::net::Session& session) {
             const size_t added = coop::prop_element_tracker::ReSeedKnownKeyedProps();
             UE_LOGI("net_pump: world changed without a mass purge -- re-seeded (%zu new keyed, swapped=%d)",
                     added, worldPointerSwapped ? 1 : 0);
-            coop::area_travel_sync::OnWorldReseeded(session, world);
-            if (added > 0) retriggerReadySlots();
+            const bool areaTravelCompleted = coop::area_travel_sync::OnWorldReseeded(session, world);
+            if (!areaTravelCompleted && added > 0) retriggerReadySlots();
             maybeReAnnounce();  // only if the UWorld actually swapped; the owner compares
         }
         // The steady-world census is the scan-hub consumer in prop_census.cpp (a sliced candidate

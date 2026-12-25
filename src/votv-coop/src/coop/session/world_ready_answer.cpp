@@ -10,6 +10,7 @@
 #include "coop/net/intent_bucket.h"
 #include "coop/net/protocol.h"  // kMaxPeers, Role
 #include "coop/net/session.h"
+#include "coop/player/movement_ledger.h"  // ClearAreaTravelGrace
 #include "coop/player/roster_ledger.h"  // PerSlotState
 #include "coop/props/prop_snapshot.h"  // HasSnapshotFor
 #include "coop/session/player_handshake.h"  // OnClientWorldReady
@@ -87,6 +88,20 @@ void OnAnnounce(coop::net::Session& session, int slot) {
     if (session.role() != coop::net::Role::Host) return;
     if (slot < 1 || slot >= static_cast<int>(coop::net::kMaxPeers)) return;
 
+    // If the host itself is mid-travel between areas, defer the announce (first join or re-announce)
+    // until the host finishes loading and re-seeding the destination world. Keep at most one gate
+    // hold per deferred slot so FlushDeferredAreaTravel releases it cleanly.
+    if (coop::area_travel_sync::HostTravelInFlight()) {
+        if (g_deferredAreaAnnounce[slot]) {
+            session.ReleaseAnnounceHold(slot);
+        } else {
+            g_deferredAreaAnnounce[slot] = true;
+            UE_LOGI("world_ready_answer: slot %d ClientWorldReady deferred until host area travel completes (worldReady=%d)",
+                    slot, session.IsSlotWorldReady(slot) ? 1 : 0);
+        }
+        return;
+    }
+
     if (!session.IsSlotWorldReady(slot)) {
         // dev::HoldSlot: the answer waits for dev::Release; the announce's gate hold stays. The catch is per occupancy
         // (cleared when the slot's occupant goes), and the hold catches ONE announce: a later occupant is never held.
@@ -115,20 +130,13 @@ void OnAnnounce(coop::net::Session& session, int slot) {
                 L"[1c-test] JOIN-WINDOW CLOSED -- joiner world-ready; drops from here are post-load (not in-window)",
                 coop::chat_feed::Keep::Transient);
         session.MarkSlotWorldReady(slot, true);
+        coop::movement_ledger::ClearAreaTravelGrace(slot);
         coop::net::fake_link_steps::NoteOrigin(coop::net::fake_link_steps::Origin::WorldReady);
         coop::subsystems::ConnectReplayForSlot(slot);
         ConsumeAnnounce(session, slot);
         // The joined-the-game line fires at the joiner's puppet appearance; this call announces only a
         // puppet that spawned before world-ready (a pre-world menu pose), a no-op otherwise.
         coop::player_handshake::OnClientWorldReady(slot);
-        return;
-    }
-
-    // If the host itself is mid-travel between areas, defer the replay until the host finishes
-    // loading and re-seeding the destination world.
-    if (coop::area_travel_sync::HostTravelInFlight()) {
-        g_deferredAreaAnnounce[slot] = true;
-        UE_LOGI("world_ready_answer: slot %d ClientWorldReady deferred until host area travel completes", slot);
         return;
     }
 
@@ -139,6 +147,7 @@ void OnAnnounce(coop::net::Session& session, int slot) {
     // one exempt credit per trip so unlimited untitled_1 <-> sl_caves round-trips never trigger MV-H34.
     if (g_areaTravelCredits[slot] > 0) {
         --g_areaTravelCredits[slot];
+        coop::movement_ledger::ClearAreaTravelGrace(slot);
         UE_LOGI("world_ready_answer: slot %d re-announced world-ready under area-travel credit (%d left)",
                 slot, g_areaTravelCredits[slot]);
         coop::subsystems::ConnectReplayForSlot(slot);

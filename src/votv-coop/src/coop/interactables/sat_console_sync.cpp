@@ -563,6 +563,11 @@ void OnPeerGone(uint8_t slot) {
     }
 }
 
+void OnWorldChange() {
+    if (!GT::IsGameThread()) return;
+    while (!g_terms.empty()) DiscardAt(g_terms.size() - 1);
+}
+
 void OnDisconnect() {
     // A busy flag this terminal holds only as the host's mirror goes with the session.
     if (g_mirrorBusy && !g_localHolds)

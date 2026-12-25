@@ -16,6 +16,7 @@
 #include "coop/net/session.h"
 
 #include "ue_wrap/devices/drone.h"
+#include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/types.h"  // FVector, FRotator, NormalizeAxis
@@ -52,7 +53,7 @@ struct DroneMirror {
     float   curRoll  = 0.f, tgtRoll  = 0.f, errRoll  = 0.f;
     bool    hasPose    = false;
     bool    dirty      = false;
-    bool    suppressed = false;   // we disabled the client drone's flight tick
+    ue_wrap::CachedObjRef suppressedDrone;  // tracks the exact drone instance whose flight tick we disabled
     uint8_t lastStateBits = 0;    // last applied FX bits (dust / canTakeOff) -- edge detection
     bool    haveStateBits = false;
     int8_t  hostActive = -1;      // the host's last word on Active: 1, 0, or -1 before any
@@ -73,6 +74,7 @@ FVector  g_sentLoc{};
 FRotator g_sentRot{};
 bool     g_sentActive = false;
 uint8_t  g_sentBits   = 0;
+ue_wrap::CachedObjRef g_hostDrone;
 bool     g_installLogged  = false;  // latch the install log (Install is the per-tick ensure path)
 
 uint64_t NowMs() {
@@ -171,10 +173,21 @@ void Install(coop::net::Session* session) {
 
 namespace {
 
+void EnsureClientSuppressed(void* drone) {
+    if (!drone || g_m.suppressedDrone.Is(drone)) return;
+    g_m.hasPose = false;
+    g_m.dirty = false;
+    g_m.haveStateBits = false;
+    g_m.window.Close();
+    D::SuppressTick(drone);
+    g_m.suppressedDrone.Set(drone);
+    UE_LOGI("drone_sync: CLIENT suppressed flight tick on drone %p", drone);
+}
+
 // One word of the host's onto this peer's drone: the pose into the interpolation, then the FX and gate
 // state. Game thread.
 void ApplyState(void* drone, const coop::net::DroneStatePayload& payload) {
-    if (!g_m.suppressed) { D::SuppressTick(drone); g_m.suppressed = true; }
+    EnsureClientSuppressed(drone);
     SetTarget(g_m, payload, /*snap*/ payload.adopt != 0);
     // FX mirror: the suppressed tick kills the rotor-dust particle and the delivery alarm cue, so
     // replay them off the synced state the host packs in FillPayload -- the dust as a per-packet
@@ -280,6 +293,10 @@ void Tick() {
         const uint64_t nowMs = NowMs();
         if (nowMs < g_nextCheckMs) return;
         g_nextCheckMs = nowMs + kSendIntervalMs;
+        if (!g_hostDrone.Is(drone)) {
+            g_haveSent = false;
+            g_hostDrone.Set(drone);
+        }
         HostRead r;
         if (!ReadHost(drone, r)) return;
         const float dx = r.loc.X - g_sentLoc.X, dy = r.loc.Y - g_sentLoc.Y, dz = r.loc.Z - g_sentLoc.Z;
@@ -302,7 +319,7 @@ void Tick() {
         // CLIENT: the drone is ALWAYS a mirror -- suppress its own flight tick once, take a word that
         // waited for the drone to resolve, then drive the interp toward the last streamed pose (no-op
         // when frozen at target between packets).
-        if (!g_m.suppressed) { D::SuppressTick(drone); g_m.suppressed = true; }
+        EnsureClientSuppressed(drone);
         if (g_m.hasPending) {
             g_m.hasPending = false;
             ApplyState(drone, g_m.pending);
@@ -315,9 +332,10 @@ int HostActive() { return g_m.hostActive; }
 
 bool OnSackDestroyReceived(void* actor) {
     constexpr float kSackHookReach = 300.0f;
-    static void* s_sackCls = nullptr;
-    if (!s_sackCls) s_sackCls = ue_wrap::reflection::FindClass(L"prop_dronesack_C");
-    if (!actor || !s_sackCls || ue_wrap::reflection::ClassOf(actor) != s_sackCls) return false;
+    if (!actor || !ue_wrap::reflection::NameEquals(
+                      ue_wrap::reflection::NameOf(ue_wrap::reflection::ClassOf(actor)),
+                      L"prop_dronesack_C"))
+        return false;
     auto* s = g_session.load(std::memory_order_acquire);
     if (!s || !s->connected()) return false;
     if (s->role() != coop::net::Role::Host) {
@@ -346,10 +364,11 @@ bool OnSackDestroyReceived(void* actor) {
 }
 
 void OnDisconnect() {
-    if (g_m.suppressed) {
-        if (void* drone = D::Find()) D::RestoreTick(drone);  // restore single-player flight
+    if (void* drone = g_m.suppressedDrone.Get()) {
+        D::RestoreTick(drone);  // restore single-player flight
     }
     g_m = DroneMirror{};
+    g_hostDrone.Reset();
     g_nextCheckMs = 0;
     g_haveSent = false;
     g_sentLoc = FVector{};

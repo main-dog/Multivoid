@@ -68,7 +68,11 @@ void BeginJoinApply();
 // fresh game (day 0 to 2), after that the floor beside the base's bed (coop/player/shelter_spot),
 // the KPP when none is found. net_pump picks between them. Game thread.
 enum class JoinPlacement : uint8_t { StartPoint, ProfilePose, AtHost };
-JoinPlacement TakeJoinPlacement(float& x, float& y, float& z, float& yaw);
+JoinPlacement TakeJoinPlacement(float& x, float& y, float& z, float& yaw, bool* poseInCavesOut = nullptr);
+
+// CLIENT: true (and clears) when the applied join profile carried a standing pose from sl_caves
+// while joining into untitled_1, so net_pump places near the cave exit / host / base instead of KPP.
+bool ConsumeJoinProfileFromCaves();
 
 // Per-slot disconnect (host): re-arm the on-join push for that slot. The leaver's profile stays
 // held by GUID. Client: no-op. Game thread.

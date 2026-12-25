@@ -216,6 +216,22 @@ void OnDisconnectForSlot(int slot) {
     UE_LOGI("[PILE] trash_mirror: OnDisconnectForSlot(%d) retired %zu mirror(s)", slot, eids.size());
 }
 
+void OnWorldChange() {
+    UE_ASSERT_GAME_THREAD("trash_mirror::OnWorldChange");
+    if (g_made.empty()) return;
+    const size_t n = g_made.size();
+    std::vector<std::pair<void*, coop::element::ElementId>> items;
+    items.reserve(n);
+    for (const auto& kv : g_made) items.emplace_back(kv.first, kv.second.eid);
+    for (const auto& [a, eid] : items) {
+        coop::remote_prop::ClearAnyDriveFor(a);
+        coop::trash_clump_pose_stream::ClearDriveForEid(eid);
+        DestroyIfOurs(a);
+    }
+    g_made.clear();
+    UE_LOGI("[PILE] trash_mirror: OnWorldChange retired %zu mirror(s) we made", n);
+}
+
 void OnDisconnect() {
     UE_ASSERT_GAME_THREAD("trash_mirror::OnDisconnect");
     if (g_made.empty()) return;
