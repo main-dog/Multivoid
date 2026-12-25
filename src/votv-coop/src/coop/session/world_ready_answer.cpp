@@ -14,6 +14,7 @@
 #include "coop/props/prop_snapshot.h"  // HasSnapshotFor
 #include "coop/session/player_handshake.h"  // OnClientWorldReady
 #include "coop/session/subsystems.h"  // ConnectReplayForSlot
+#include "coop/world/area_travel_sync.h"  // HostTravelInFlight
 
 #include "ue_wrap/core/log.h"
 
@@ -35,6 +36,10 @@ constexpr coop::net::IntentBudget kReplayBudget{2.0f, 0.0f};
 // Per slot. PerSlotState resets it to a full IntentBucket at the successor's row birth, so a recycled
 // slot starts fresh -- no manual clear beside the automatic one, and no missed-window raw clear.
 coop::roster_ledger::PerSlotState<coop::net::IntentBucket> g_rate;
+// Per-slot MV-H34-exempt replay credits granted by authorized group area travel (sl_caves <-> untitled_1).
+coop::roster_ledger::PerSlotState<int> g_areaTravelCredits;
+// Per-slot flag for a ClientWorldReady that arrived while the host was mid-travel between areas.
+coop::roster_ledger::PerSlotState<bool> g_deferredAreaAnnounce;
 
 // The net thread opened the slot's join gate at the announce's receipt, before any guard here ran,
 // and the gate stays held until the announce has been consumed. A trigger that started no snapshot
@@ -119,14 +124,26 @@ void OnAnnounce(coop::net::Session& session, int slot) {
         return;
     }
 
+    // If the host itself is mid-travel between areas, defer the replay until the host finishes
+    // loading and re-seeding the destination world.
+    if (coop::area_travel_sync::HostTravelInFlight()) {
+        g_deferredAreaAnnounce[slot] = true;
+        UE_LOGI("world_ready_answer: slot %d ClientWorldReady deferred until host area travel completes", slot);
+        return;
+    }
+
     // A later announce. The connect replay is some 64 lane calls + a walk of the whole object array
     // (npc_world_enum.cpp), so an unbounded re-announce flood would cost that per message. The bucket caps
     // it at two per occupancy (no refill): a legitimate world-change re-seed (at most one) is within the
-    // cap; a flood at any pace empties the burst and the slot is ended. MTA's server ends a client at
-    // its first repeated in-game notice because it owns the map change
-    // (reference/mtasa-blue/Server/mods/deathmatch/logic/CRPCFunctions.cpp:94-122); here the client's
-    // level travel is its own, so the host cannot see it and caps the repeat instead.
-    if (g_rate[slot].Take(kReplayBudget, NowMs())) {
+    // cap; a flood at any pace empties the burst and the slot is ended. Authorized group area travels grant
+    // one exempt credit per trip so unlimited untitled_1 <-> sl_caves round-trips never trigger MV-H34.
+    if (g_areaTravelCredits[slot] > 0) {
+        --g_areaTravelCredits[slot];
+        UE_LOGI("world_ready_answer: slot %d re-announced world-ready under area-travel credit (%d left)",
+                slot, g_areaTravelCredits[slot]);
+        coop::subsystems::ConnectReplayForSlot(slot);
+        ConsumeAnnounce(session, slot);
+    } else if (g_rate[slot].Take(kReplayBudget, NowMs())) {
         coop::subsystems::ConnectReplayForSlot(slot);
         ConsumeAnnounce(session, slot);
     } else {
@@ -134,6 +151,22 @@ void OnAnnounce(coop::net::Session& session, int slot) {
                 "(MV-H34); no join announces this often", slot);
         session.Kick(slot, coop::net::EndReason::RepeatedWorldReady, "repeated world-ready");
         ConsumeAnnounce(session, slot);
+    }
+}
+
+void GrantAreaTravelReplay(int slot) {
+    if (slot < 1 || slot >= static_cast<int>(coop::net::kMaxPeers)) return;
+    ++g_areaTravelCredits[slot];
+}
+
+void FlushDeferredAreaTravel(coop::net::Session& session) {
+    if (session.role() != coop::net::Role::Host) return;
+    for (int slot = 1; slot < static_cast<int>(coop::net::kMaxPeers); ++slot) {
+        if (!g_deferredAreaAnnounce[slot]) continue;
+        g_deferredAreaAnnounce[slot] = false;
+        if (!session.IsSlotConnected(slot)) continue;
+        UE_LOGI("world_ready_answer: flushing deferred area-travel ClientWorldReady for slot %d", slot);
+        OnAnnounce(session, slot);
     }
 }
 

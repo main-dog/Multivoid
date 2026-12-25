@@ -26,6 +26,7 @@ std::atomic<void*>    g_currentWorld{nullptr};
 std::atomic<uint32_t> g_generation{1};   // 0 is reserved for "never stamped"
 std::atomic<bool>     g_degraded{false};
 std::atomic<WorldKind> g_worldKind{WorldKind::Unknown};
+std::atomic<bool>      g_inCavesWorld{false};
 
 // The gameplay map's name as a substring, a deliberate widening: NameContains is
 // case-insensitive already, so the exact name would match, but the substring is what the
@@ -35,8 +36,13 @@ std::atomic<WorldKind> g_worldKind{WorldKind::Unknown};
 // exact form wants its own verified change. The authoritative spelling stays on the version
 // surface. Everything else is Other: the menu, the preload and the tutorial maps, which the
 // gamemode's own level array enumerates as the travel set, not the full map list, hence a
-// complement rather than a list.
+// complement rather than a list. sl_caves is the synchronized co-op cave area.
 constexpr const wchar_t* kGameplayWorldSubstr = L"ntitled";
+constexpr const wchar_t* kCavesWorldSubstr    = L"sl_caves";
+
+bool IsGameplayWorldName(const R::FName& name) {
+    return R::NameContains(name, kGameplayWorldSubstr) || R::NameContains(name, kCavesWorldSubstr);
+}
 
 // Resolution, name-driven: the version surface.
 bool    g_resolved         = false;
@@ -169,10 +175,13 @@ void RefreshOnGameThread_() {
     // Classified here, where the world is a pointer the engine handed over microseconds ago, not
     // a cached one: naming a world requires dereferencing it, and every consumer is forbidden to.
     WorldKind kind = WorldKind::Unknown;
+    bool inCaves = false;
     if (world && R::IsLive(world)) {
-        kind = R::NameContains(R::NameOf(world), kGameplayWorldSubstr) ? WorldKind::Gameplay
-                                                                      : WorldKind::Other;
+        const R::FName wName = R::NameOf(world);
+        inCaves = R::NameContains(wName, kCavesWorldSubstr);
+        kind = IsGameplayWorldName(wName) ? WorldKind::Gameplay : WorldKind::Other;
     }
+    g_inCavesWorld.store(inCaves, std::memory_order_relaxed);
     g_worldKind.store(kind, std::memory_order_relaxed);
 
     void* prev = g_currentWorld.exchange(world, std::memory_order_relaxed);
@@ -256,6 +265,11 @@ WorldKind CurrentWorldKind() {
     // publish, so a consumer that only asks for the kind still keeps the memo warm.
     if (ue_wrap::game_thread::IsGameThread()) RefreshOnGameThread_();
     return g_worldKind.load(std::memory_order_relaxed);
+}
+
+bool IsInCavesWorld() {
+    if (ue_wrap::game_thread::IsGameThread()) RefreshOnGameThread_();
+    return g_inCavesWorld.load(std::memory_order_relaxed);
 }
 
 bool Degraded() { return g_degraded.load(std::memory_order_relaxed); }

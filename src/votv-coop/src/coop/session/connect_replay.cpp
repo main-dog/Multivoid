@@ -67,6 +67,7 @@
 #include "coop/world/plant_sync.h"
 #include "coop/props/prop_drive_host.h"    // HOST: the props a hook drags, streamed while they move
 #include "coop/interactables/verb_lanes.h"  // the interactable lanes on a device's own verbs, at the script gate
+#include "coop/creatures/kerfur_color_sync.h"
 #include "coop/creatures/kerfus_lanes.h"  // the plain kerfur: its brain on the host, its state and drive, its verbs
 #include "coop/props/trash_pile_sync.h"
 #include "coop/player/item_activate.h"
@@ -120,6 +121,7 @@ void ConnectReplayForSlot(int slot) {
     coop::prop_snapshot::TriggerForSlot(slot);
     coop::prop_drive_host::OnPeerWorldReady();  // every driven prop's pose again, so the joiner parks the resting ones the delta gate would never send it
     coop::kerfus_lanes::OnPeerWorldReady(slot);  // and every Kerfus's on, charging and energy
+    coop::kerfur_color_sync::SendJoin(slot);     // every custom-colour Kerfur's hsv
     coop::sat_console_sync::OnPeerWorldReady(slot);  // a SAT console typist back at a terminal still running finds it
     // Deliver the current position of any save-authoritative chipPile the host moved in this
     // joiner's connect window (the move's convert was dropped pre-world, and chipPiles carry no

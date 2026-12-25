@@ -170,6 +170,9 @@ constexpr ClientAuthorship AuthorshipOf(ReliableKind k) {
     case ReliableKind::TvLink:
     case ReliableKind::MicrowaveActionIntent:
     case ReliableKind::MinerActionIntent:
+    case ReliableKind::AreaTravelIntent:
+    case ReliableKind::ChipScrapAsk:
+    case ReliableKind::KerfurColorIntent:
         return ClientAuthorship::Client;
     // The Host row matches MTA's protected element data, which a client may not write: opt-in there
     // (reference/mtasa-blue/Server/mods/deathmatch/logic/CGame.cpp:2743-2755), the only mode here.
@@ -276,6 +279,8 @@ constexpr ClientAuthorship AuthorshipOf(ReliableKind k) {
     case ReliableKind::AtvPassengerTable:
     case ReliableKind::MicrowaveState:
     case ReliableKind::MinerState:
+    case ReliableKind::AreaTravelGo:
+    case ReliableKind::KerfurColorState:
         return ClientAuthorship::Host;
     }
     return ClientAuthorship::NotAKind;  // a byte value that names no kind: refused like Host

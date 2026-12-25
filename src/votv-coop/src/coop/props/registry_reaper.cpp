@@ -15,6 +15,7 @@
 #include "coop/props/save_identity_bind.h"
 #include "coop/session/net_pump.h"
 #include "coop/session/world_load_episode.h"
+#include "coop/world/area_travel_sync.h"
 
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/engine/world_identity.h"
@@ -32,11 +33,13 @@ namespace PP = coop::dev::perf_probe;
 // tell a quit to the menu (flee) from the not-yet-in-gameplay window at the start of a join (no
 // flee). Reset by OnSessionStart.
 bool g_everInGameplayThisSession = false;
+void* g_lastGameplayWorld = nullptr;
 
 }  // namespace
 
 void OnSessionStart() {
     g_everInGameplayThisSession = false;
+    g_lastGameplayWorld = nullptr;
 }
 
 // The dead-element reconciliation. A mass GC purge (a level transition, a save load) flags about
@@ -181,7 +184,8 @@ bool Tick(coop::net::Session& session) {
         // streaming: a partial cave unload under this gate would destroy the unloaded sublevel's
         // props on a peer still in it.
         if (session.role() == coop::net::Role::Host && reaped > 0 &&
-            reaped < kReseedPurge && !coop::prop_element_tracker::InPurgeEpisode()) {
+            reaped < kReseedPurge && !coop::prop_element_tracker::InPurgeEpisode() &&
+            !coop::area_travel_sync::HostTravelInFlight()) {
             int sent = 0;
             for (coop::element::ElementId eid : reapedEids) {
                 if (eid == coop::element::kInvalidId || eid == 0) continue;
@@ -223,6 +227,10 @@ bool Tick(coop::net::Session& session) {
         auto maybeReAnnounce = [&session, world]() {
             coop::net_pump::MaybeRequestReAnnounce(session, world);
         };
+        const bool worldPointerSwapped = inGameplayWorld && world != nullptr &&
+                                         g_lastGameplayWorld != nullptr && world != g_lastGameplayWorld;
+        if (inGameplayWorld && world != nullptr) g_lastGameplayWorld = world;
+
         if (reaped >= kReseedPurge) {
             if (!coop::prop_element_tracker::InPurgeEpisode()) {
                 coop::prop_element_tracker::SetInPurgeEpisode(true);
@@ -260,21 +268,28 @@ bool Tick(coop::net::Session& session) {
                     UE_LOGI("net_pump: post-purge re-seed re-bound %d unbound save-native(s) (chip by position, "
                             "kerfur by key; 09:54 orphan window closed at the re-seed edge, not the late sweep)", rebound);
             }
+            coop::area_travel_sync::OnWorldReseeded(session, world);
             if (added > 0) retriggerReadySlots();
             // The client re-announces world-ready, so the host re-replays its state into the new
             // world (re-binding the keyless piles to host eids), only if the world swapped.
             maybeReAnnounce();
-        } else if (inGameplayWorld &&
-                   coop::prop_element_tracker::HasSeededOnce() &&
-                   !coop::prop_element_tracker::IsRegistrySeededForCurrentWorld()) {
+        } else if (worldPointerSwapped ||
+                   (inGameplayWorld &&
+                    coop::prop_element_tracker::HasSeededOnce() &&
+                    !coop::prop_element_tracker::IsRegistrySeededForCurrentWorld())) {
             // The small-travel companion: a travel purging fewer keyed elements than the threshold
-            // starts no episode, and the episode-end re-seed is the only post-travel stamp
-            // refresher, so the snapshot coherence gate would stay closed forever. The reap above
-            // already evicted the few dead this scan, so the re-seed runs against a drained
-            // registry. HasSeededOnce leaves the boot window to the boot seed; behind the episode
-            // branches, so a mass travel's first scan takes the episode path.
+            // (e.g., leaving sl_caves back to untitled_1) starts no episode, and the episode-end
+            // re-seed is the only post-travel stamp refresher, so the snapshot coherence gate would
+            // stay closed forever. The reap above already evicted the few dead this scan, so the
+            // re-seed runs against a drained registry.
+            coop::element::ElementDeleter::Get().Flush();
+            const size_t keyDrained = coop::prop_element_tracker::DrainDeadTrackedKeys();
+            if (keyDrained > 0)
+                UE_LOGI("net_pump: small-travel tracked-key drain evicted %zu dead entry(ies)", keyDrained);
             const size_t added = coop::prop_element_tracker::ReSeedKnownKeyedProps();
-            UE_LOGI("net_pump: world changed without a mass purge -- re-seeded (%zu new keyed)", added);
+            UE_LOGI("net_pump: world changed without a mass purge -- re-seeded (%zu new keyed, swapped=%d)",
+                    added, worldPointerSwapped ? 1 : 0);
+            coop::area_travel_sync::OnWorldReseeded(session, world);
             if (added > 0) retriggerReadySlots();
             maybeReAnnounce();  // only if the UWorld actually swapped; the owner compares
         }

@@ -50,11 +50,13 @@
 #include "coop/player/death_revive.h"
 #include "coop/player/revive_protection.h"
 #include "coop/player/run_end_travel.h"
+#include "coop/world/area_travel_sync.h"
 #include "coop/items/broom_stroke.h"
 #include "coop/props/trash_morph_gate.h"
 #include "coop/items/player_inventory_sync.h"  // TakeJoinPlacement: where the join's appearance goes
 #include "coop/session/teleport_client.h"  // the checkpoint join spawn (the client pawn-Set edge)
 #include "ue_wrap/core/types.h"
+#include "ue_wrap/engine/world_identity.h"
 #include "ue_wrap/world/daynightcycle.h"  // ReadSavedTime: the day that picks the start point
 
 #include <array>
@@ -583,6 +585,40 @@ void Tick(coop::net::Session& session) {
     }
     if (g_startPointOwed && g_netLocal.Raw() && IsInAnnouncedWorld(g_netLocal.Raw())) {
         g_startPointOwed = false;
+        if (ue_wrap::world_identity::IsInCavesWorld()) {
+            UE_LOGI("net_pump: CLIENT joined into sl_caves -- keeping cave spawn (skipping base start-point teleport)");
+        } else if (coop::area_travel_sync::ConsumeRecentAreaReturnToMain()) {
+            // Returning from sl_caves: place beside the host puppet if known, else right outside
+            // the cave entrance area_transition_C (never warp 1.2 km to KPP / base bed).
+            ue_wrap::FVector dest{};
+            bool placed = false;
+            if (coop::RemotePlayer* hostP = coop::players::Registry::Get().Puppet(0); hostP && hostP->valid()) {
+                ue_wrap::FVector hp{};
+                if (hostP->TryGetLocation(hp)) {
+                    dest = {hp.X + 120.f, hp.Y, hp.Z + 20.f};
+                    placed = true;
+                }
+            }
+            if (!placed) {
+                for (void* at : ue_wrap::reflection::FindObjectsByClass(L"area_transition_C")) {
+                    if (!at || !ue_wrap::reflection::IsLive(at) ||
+                        ue_wrap::reflection::NameStartsWith(ue_wrap::reflection::NameOf(at), L"Default__")) continue;
+                    ue_wrap::FVector ap{};
+                    if (ue_wrap::engine::TryGetActorLocation(at, ap)) {
+                        dest = {ap.X, ap.Y + 220.f, ap.Z + 50.f};
+                        placed = true;
+                        break;
+                    }
+                }
+            }
+            if (placed) {
+                coop::teleport_client::ApplyLocally({dest.X, dest.Y, dest.Z, 0.f, -90.f, 0.f});
+                UE_LOGI("net_pump: CLIENT returned from caves -- placed near cave exit / host (%.0f, %.0f, %.0f)",
+                        dest.X, dest.Y, dest.Z);
+            } else {
+                UE_LOGI("net_pump: CLIENT returned from caves -- keeping save position (no host/exit ref)");
+            }
+        } else {
         int32_t hour = 0, minute = 0, day = 0;
         const bool dayRead = ue_wrap::daynightcycle::ReadSavedTime(hour, minute, day);
         const bool freshGame = dayRead && day <= kFreshGameLastDay;
@@ -600,6 +636,7 @@ void Tick(coop::net::Session& session) {
         else               std::snprintf(rule, sizeof rule, "the base bed (the day unread)");
         UE_LOGI("net_pump: CLIENT placed at the start point, %s: %s (%.0f, %.0f, %.0f)",
                 rule, coop::shelter_spot::KindName(t.kind), t.x, t.y, t.z);
+        }
     }
     // The !g_localDeathHandled gate: once the death is handled every local send stops, or the
     // ragdoll sender would keep reading the dead player's pelvis ~100 times a second on the way to

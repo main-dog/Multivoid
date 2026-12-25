@@ -32,4 +32,13 @@ void Install(coop::net::Session* session);
 // per gameplay pump tick.
 void Tick(coop::net::Session* session);
 
+// RAII scope allowing client writes strictly into a zcoop_* scratch folder during synchronized
+// area travel (lib_C::createAreaSlot / save_slot->save). Game thread only.
+struct ScopedScratchAreaWrite {
+    ScopedScratchAreaWrite();
+    ~ScopedScratchAreaWrite();
+    ScopedScratchAreaWrite(const ScopedScratchAreaWrite&) = delete;
+    ScopedScratchAreaWrite& operator=(const ScopedScratchAreaWrite&) = delete;
+};
+
 }  // namespace coop::save_block

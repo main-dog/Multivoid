@@ -30,6 +30,8 @@
 #include "coop/props/prop_drive_stream.h"  // the driven-prop end edge
 #include "coop/props/prop_hold_claim.h"    // the client's receiver of a refused hold
 #include "coop/props/prop_food_sync.h"     // a world food's condition and a client's bite
+#include "coop/props/chip_scrap_sync.h"    // a client's shovel/rake scoop of a trash pile
+#include "coop/creatures/kerfur_color_sync.h"  // custom-colour Kerfur Omega / Kerfus hsv sync
 #include "coop/props/prop_syncer.h"        // the client's answer receiver
 #include "coop/props/prop_syncer_host.h"   // the host's claim judge and a client's End
 
@@ -473,6 +475,47 @@ bool HandlePropDriveEvent(net::Session& session,
             break;
         }
         ::coop::walker_state_client::OnState(p);
+        break;
+    }
+    case net::ReliableKind::ChipScrapAsk: {
+        if (session.role() != net::Role::Host || msg.senderPeerSlot < 1 || msg.senderPeerSlot >= net::kMaxPeers ||
+            msg.payloadLen != sizeof(net::ChipScrapAskPayload)) {
+            UE_LOGW("event_feed: a malformed or misdirected ChipScrapAsk from slot %d -- dropping", msg.senderPeerSlot);
+            break;
+        }
+        net::ChipScrapAskPayload p{};
+        std::memcpy(&p, msg.payload, sizeof(p));
+        ::coop::chip_scrap_sync::OnAsk(static_cast<uint8_t>(msg.senderPeerSlot), p);
+        break;
+    }
+    case net::ReliableKind::KerfurColorState: {
+        if (session.role() == net::Role::Host) {
+            UE_LOGW("event_feed: KerfurColorState from slot %d -- dropping (host-authored)", msg.senderPeerSlot);
+            break;
+        }
+        if (msg.payloadLen < sizeof(net::KerfurColorPayload)) {
+            UE_LOGW("event_feed: KerfurColorState payload too short (%zu < %zu)",
+                    static_cast<size_t>(msg.payloadLen), sizeof(net::KerfurColorPayload));
+            break;
+        }
+        net::KerfurColorPayload p{};
+        std::memcpy(&p, msg.payload, sizeof(p));
+        ::coop::kerfur_color_sync::OnState(p);
+        break;
+    }
+    case net::ReliableKind::KerfurColorIntent: {
+        if (session.role() != net::Role::Host || msg.senderPeerSlot < 1 || msg.senderPeerSlot >= net::kMaxPeers) {
+            UE_LOGW("event_feed: KerfurColorIntent from slot %d -- dropping (client-authored)", msg.senderPeerSlot);
+            break;
+        }
+        if (msg.payloadLen < sizeof(net::KerfurColorIntentPayload)) {
+            UE_LOGW("event_feed: KerfurColorIntent payload too short (%zu < %zu)",
+                    static_cast<size_t>(msg.payloadLen), sizeof(net::KerfurColorIntentPayload));
+            break;
+        }
+        net::KerfurColorIntentPayload p{};
+        std::memcpy(&p, msg.payload, sizeof(p));
+        ::coop::kerfur_color_sync::OnIntent(msg.senderPeerSlot, p);
         break;
     }
     default:

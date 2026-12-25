@@ -30,6 +30,7 @@
 #include "coop/world/creature_event_relay.h"
 #include "coop/world/weather_badsun.h"
 #include "coop/world/weather_sync.h"
+#include "coop/world/area_travel_sync.h"
 
 #include "ue_wrap/core/game_thread.h"
 #include "ue_wrap/core/log.h"
@@ -537,6 +538,33 @@ bool HandleWorldEvent(const net::Session::ReliableMessage& msg) {
         net::WeatherStatePayload pCopy = p;
         ue_wrap::game_thread::Post([pCopy] {
             ::coop::weather_sync::ApplyFromHost(pCopy);
+        });
+        break;
+    }
+    case net::ReliableKind::AreaTravelIntent: {
+        if (msg.senderPeerSlot < 1 || msg.senderPeerSlot >= net::kMaxPeers ||
+            msg.payloadLen != sizeof(net::AreaTravelIntentPayload)) {
+            UE_LOGW("event_feed: malformed or misdirected AreaTravelIntent from slot %d -- dropping",
+                    msg.senderPeerSlot);
+            break;
+        }
+        net::AreaTravelIntentPayload p{};
+        std::memcpy(&p, msg.payload, sizeof(p));
+        ue_wrap::game_thread::Post([slot = msg.senderPeerSlot, p] {
+            ::coop::area_travel_sync::OnIntent(slot, p);
+        });
+        break;
+    }
+    case net::ReliableKind::AreaTravelGo: {
+        if (msg.senderPeerSlot != 0 || msg.payloadLen != sizeof(net::AreaTravelGoPayload)) {
+            UE_LOGW("event_feed: malformed or misdirected AreaTravelGo from slot %d -- dropping",
+                    msg.senderPeerSlot);
+            break;
+        }
+        net::AreaTravelGoPayload p{};
+        std::memcpy(&p, msg.payload, sizeof(p));
+        ue_wrap::game_thread::Post([p] {
+            ::coop::area_travel_sync::OnGo(p);
         });
         break;
     }

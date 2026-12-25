@@ -231,8 +231,11 @@ BootWorldView SurveyBootWorld(const char* who) {
         // Mid-travel, or a degraded chain: the first-World reader, where the dying gameplay world is
         // the right "wait" answer.
         v.curWorld = R::FindObjectByClass(P::name::WorldClass);
-        if (v.curWorld && R::ToString(R::NameOf(v.curWorld)).find(L"ntitled") != std::wstring::npos)
-            v.gameplayLoading = true;
+        if (v.curWorld) {
+            const R::FName wn = R::NameOf(v.curWorld);
+            if (R::NameContains(wn, L"ntitled") || R::NameContains(wn, L"sl_caves"))
+                v.gameplayLoading = true;
+        }
     }
     // The menu or preLoad: fall through, and the open is issued.
     return v;

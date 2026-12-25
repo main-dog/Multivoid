@@ -1,18 +1,19 @@
 # Multivoid
 
-> **Unofficial Community Port & Bugfix Fork for Voices of the Void Alpha `0.10.0_2` (`b293`)** — maintained by **[main-dog](https://github.com/main-dog/Multivoid)**.
+> **Unofficial Community Port & Bugfix Fork for Voices of the Void Alpha `0.10.0_2` (`b294`)** — maintained by **[main-dog](https://github.com/main-dog/Multivoid)**.
 >
 > **Original project & license:** This fork is built directly on **[VOTV-MP/Multivoid](https://github.com/VOTV-MP/Multivoid)** by **Pelmentor** and Multivoid contributors (MIT License — see [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)), using the `0.10` port branch (`0.10-combined`, commit `615e7f44`) by **[petmav/Multivoid](https://github.com/petmav/Multivoid)**. Full upstream commit history is preserved; this is an unofficial derivative fork, not affiliated with the original authors.
 >
 > **Downloads:** Grab the latest pre-built package from [main-dog/Multivoid Releases](https://github.com/main-dog/Multivoid/releases).
 >
 > **Changes on top of `petmav/Multivoid` (`0.10-combined` `615e7f44`):**
-> - **VOTV `a0.10.0_2` compatibility (`exe 0x6af4b3e1`, `pak b7b8be54...`):** updated build identity, renumbered `flashlight`/`fire` input actions, `lib_C::addHint` `duration` parameter fix, and `fingerprints_0.10.0_2.inc` (`Status: HEALTHY`, 618/625 class rows match, 69/69 any-class, 0 problem rows).
+> - **VOTV `a0.10.0_2` compatibility (`exe 0x6af4b3e1`, `pak b7b8be54...`):** updated build identity, renumbered `flashlight`/`fire` input actions, `lib_C::addHint` `duration` parameter fix, and `fingerprints_0.10.0_2.inc` (`Status: HEALTHY`, 625/632 class rows match, 70/70 any-class, 0 problem rows).
 > - **Microwave sync (`prop_microwave_C`):** host-authoritative start/timer/light/hum/turntable/ding sync for both host and clients (`MicrowaveActionIntent` / `MicrowaveState`).
 > - **Christmas / New Year & seasonal events + monster fixes:** `prop_xmastree_C`, `npc_krampus_C`, `tomtenisse_C`, `snowman_C` allowlist & client presentation, `holidayFlags` sync, `Update Season` crash fix, `npc_funguy_C` client visibility fix, and updated `a0.10.0_2` `EntryPoint` offsets (`npc_zombie_C`, `easter_hunt`, `halloweenMaster_C`).
 > - **Crypto mining frame (`prop_miner_C`) GPU-loss fix:** host-authoritative upgrade/claim sync (`MinerActionIntent` / `MinerState`), client capacity pre-check (never destroys held GPU when full), host hand verification & single-consume tracking with refund on failure/race, and stale save-record isolation (`DeclareClassOwnedElsewhere`).
 > - **Console monitors, Krampus visibility & pause menu exit fixes:** automatic repair of all-zero `color_panel*` in `settings.sav` (`panel_color_fix`) restoring amber/orange/green console displays; `SetOwnerToLocalPlayer` in `npc_mirror_brain` so `npc_krampus_C` and `insomniac_C` (`bOnlyOwnerSee = true`) render visibly on clients; and co-op `lib_C::getEvent` bypass in `run_end_travel` so pause menu Main Menu / Exit works during active events (single-player and Save disable untouched).
 > - **Regular Kerfur (`p_kerfus_C`) & 12 community bugfixes (`b293`, protocol `292 -> 293`):** routed Kerfur hint feedback (`"Kerfur cannot find broken server"`, `"This kerfur is active"`) to the requesting client via `requester_feedback::Scope` and synced client petting `meowanim` face/audio (`pets` capped at `49` on clients so host owns the explosion easter egg); refused sub-level travels (`#380`, e.g. `sl_caves`) while restoring blanked `GameInstance.slotName` and cleaning up black-screen/trip actors; fixed Living Erie Plush / hand-mirror duping & save exclusion (`#435`), raised prop wire record limit to 32 KB for zip drives & large props (`#377`), released terminal occupancy on ragdoll/death (`#61`), restored pocketed drive racks (`#192`) and reaped raced take ghost drives (`#210`), added automatic refunds on dropped client shop orders (`#448`), made `coop_backup` atomic via `_partial` promotion (`#446`), recovered from quarantined corrupt player profiles (`#447`), hardened float config validation against `NaN` (`#453`), added PC Components breaker reach tokens (`#432`), and guarded drone sack rehook/destroy (`#160`).
+> - **Synchronized co-op caves (`untitled_1 <-> sl_caves`), `#404` shovel dupe & `#185` Gamer/colour Kerfur fixes (`b294`, protocol `293 -> 294`):** replaced the cave blocker with host-authoritative group travel (`area_travel_sync`, `AreaTravelIntent`/`AreaTravelGo`), canonical isolated `areas/caves.sav` slot handling so both peers spawn cleanly inside `sl_caves` without `untitled_1` prop bleed or void falls, MV-H34 replay credits for unlimited round-trips, client return placement beside the host/cave entrance, disallowed sub-level refusal before `save`/`createAreaSlot`, and `run_end_travel` `loadedSlotName` restore; synced shovel/rake trash pile scooping (`#404`, `chip_scrap_sync`, `ChipScrapAsk`); fixed invisible/black Gamer Kerfur Omega and synced custom-colour Kerfur picks (`#185`, `kerfur_color_sync`, `KerfurColorState`/`KerfurColorIntent`, 30 Hz client rainbow paint); and verified 5 new `a0.10.0_2` fingerprint rows plus all 5 lazy-loaded `0.9.0n` classes.
 
 ---
 
@@ -70,7 +71,7 @@ with its own signatures, drives the game's own classes and functions through ref
 where reflection cannot see. No asset edits, no repacked paks.
 
 Transport is GameNetworkingSockets: 13 unreliable pose and state streams, a voice stream beside
-them, and one reliable ordered channel whose payloads are 239 message kinds. Each machine's engine
+them, and one reliable ordered channel whose payloads are 244 message kinds. Each machine's engine
 re-derives animation, physics and rendering from the streamed state. The host is authoritative for
 world state, randomness and NPC simulation; a client acts by naming an intent that the host
 performs.

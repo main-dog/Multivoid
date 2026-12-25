@@ -30,7 +30,7 @@ inline constexpr uint32_t kMagic = 0x564D5450u;
 // This file is past the 1500-line hard cap and stays there: it is the single-feature exception the
 // rule names. One wire format, whose enum, payload structs and static_asserts are read together;
 // splitting it would put a kind's number in one file and its bytes in another.
-inline constexpr uint16_t kProtocolVersion = 293;
+inline constexpr uint16_t kProtocolVersion = 294;
 
 // Default LAN port (overridable via multivoid.ini "net.port=").
 inline constexpr uint16_t kDefaultPort = 47621;
@@ -602,6 +602,11 @@ enum class ReliableKind : uint8_t {
     // content hashes in array order; clients apply host-authored lines only.
     MeadowOrder = 114,
 
+    // Client to host: request synchronized group travel into or out of sl_caves via area_transition_C
+    // or lib_C::load level as area. Host validates reach, event gate and cooldown, then answers with
+    // AreaTravelGo. Never relayed; not pre-world. AreaTravelIntentPayload.
+    AreaTravelIntent = 115,
+
     // Client to host: an edit-script batch over the laptop's file buffers; host to all: the
     // canonical quad, which is also the acknowledgement. Both carry the laptop's slot generation
     // (FloppySlotState's) and ride the Default lane behind it. Chunked blob.
@@ -1172,6 +1177,10 @@ enum class ReliableKind : uint8_t {
     // client at the host's receive edge; never relayed; not pre-world; lost only with the session. Late join:
     // none. PropSyncAnswerPayload.
     PropSyncAnswer = 202,
+    // HOST->ALL CLIENTS: execute synchronized group area travel (op=1) or deliver a refusal notice
+    // (op=2) for sl_caves <-> untitled_1. Host-authored; never relayed; not pre-world.
+    // AreaTravelGoPayload.
+    AreaTravelGo = 203,
     // HOST->CLIENT: developer only, read by the prop syncer drill's load arm (coop/dev/prop_syncer_drill): one of N
     // messages of a filler the host queues to the kicking client, so a drill can stand a transfer the size of a join
     // burst on the Transfer lane (a drill knob moves it to Default) ahead of the syncer's messages. Nothing
@@ -1460,6 +1469,18 @@ enum class ReliableKind : uint8_t {
     // Host to all: authoritative upgrade counts, accumulated points, overheat and power state of a crypto mining frame
     // (prop_miner_C). Host-authored. MinerStatePayload.
     MinerState = 252,
+
+    // Client to host: this client's shovel or rake scooped a trash pile (actorChipPile_C::turnIntoScrap), asked instead
+    // of run locally. Host checks reach and runs turnIntoScrap on its own copy. Client-allowed; never relayed.
+    // ChipScrapAskPayload.
+    ChipScrapAsk = 253,
+
+    // Host to all and joiners: a custom-colour Kerfur Omega's or Kerfus's `hsv`. Host-authored. KerfurColorPayload.
+    KerfurColorState = 254,
+
+    // Client to host: this client picked a colour for a custom-colour Kerfur prop (intComs_applyColor). Client-allowed;
+    // never relayed. KerfurColorIntentPayload.
+    KerfurColorIntent = 255,
 };
 
 #pragma pack(push, 1)
@@ -4736,6 +4757,61 @@ static_assert(sizeof(MinerStatePayload) == sizeof(WireKey) + 12,
               "MinerStatePayload packed size mismatch");
 static_assert(sizeof(MinerStatePayload) <= 256 - 20 - 8,
               "MinerStatePayload must fit in one reliable datagram");
+
+// CLIENT->HOST: request synchronized group travel into/out of sl_caves.
+struct AreaTravelIntentPayload {
+    char level[32];
+    char areaName[32];
+    char entranceName[32];
+};
+static_assert(sizeof(AreaTravelIntentPayload) == 96,
+              "AreaTravelIntentPayload must be 96 bytes");
+static_assert(sizeof(AreaTravelIntentPayload) <= 256 - 20 - 8,
+              "AreaTravelIntentPayload must fit in one reliable datagram");
+
+// HOST->ALL CLIENTS: execute synchronized group area travel (op=1) or notify refusal (op=2).
+struct AreaTravelGoPayload {
+    uint32_t travelSeq;
+    uint8_t  op;      // 1 = travel, 2 = refused
+    uint8_t  _pad[3];
+    char     level[32];
+    char     areaName[32];
+    char     entranceName[32];
+};
+static_assert(sizeof(AreaTravelGoPayload) == 104,
+              "AreaTravelGoPayload must be 104 bytes");
+static_assert(sizeof(AreaTravelGoPayload) <= 256 - 20 - 8,
+              "AreaTravelGoPayload must fit in one reliable datagram");
+
+// CLIENT->HOST: shovel/rake scoop of an actorChipPile_C trash pile (turnIntoScrap).
+struct ChipScrapAskPayload {
+    uint32_t elementId;
+    float    x, y, z;
+};
+static_assert(sizeof(ChipScrapAskPayload) == 16,
+              "ChipScrapAskPayload must be 16 bytes");
+static_assert(sizeof(ChipScrapAskPayload) <= 256 - 20 - 8,
+              "ChipScrapAskPayload must fit in one reliable datagram");
+
+// HOST->ALL: a custom-colour Kerfur's `hsv` (H degrees, S, V).
+struct KerfurColorPayload {
+    uint32_t eid;
+    float    hsv[3];
+};
+static_assert(sizeof(KerfurColorPayload) == 16,
+              "KerfurColorPayload must be 16 bytes");
+static_assert(sizeof(KerfurColorPayload) <= 256 - 20 - 8,
+              "KerfurColorPayload must fit in one reliable datagram");
+
+// CLIENT->HOST: picker linear colour (R, G, B, A) for a custom-colour Kerfur prop.
+struct KerfurColorIntentPayload {
+    uint32_t eid;
+    float    color[4];
+};
+static_assert(sizeof(KerfurColorIntentPayload) == 20,
+              "KerfurColorIntentPayload must be 20 bytes");
+static_assert(sizeof(KerfurColorIntentPayload) <= 256 - 20 - 8,
+              "KerfurColorIntentPayload must fit in one reliable datagram");
 
 // The red sky (RedSky): the receiver runs the same gamemode toggle (spawnRedSky) when its sky differs.
 struct RedSkyPayload {

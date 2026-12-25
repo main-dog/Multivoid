@@ -21,6 +21,7 @@
 #include "coop/net/session.h"
 #include "coop/player/death_revive.h"
 #include "coop/player/players_registry.h"
+#include "coop/world/area_travel_sync.h"
 #include "coop/world/evil_ending.h"
 #include "coop/session/net_pump.h"
 #include "ue_wrap/core/component_calls.h"
@@ -97,7 +98,12 @@ std::wstring g_slotName;
 unsigned long long g_slotNameNextMs = 0;
 
 int32_t SlotNameOffset(void* gameInstance) {
-    return R::FindPropertyOffset(R::ClassOf(gameInstance), L"slotName");
+    if (!gameInstance) return -1;
+    void* cls = R::ClassOf(gameInstance);
+    // 0.10.0_2 uses loadedSlotName (0.9.0n used slotName).
+    const int32_t off = R::FindPropertyOffset(cls, L"loadedSlotName");
+    if (off >= 0) return off;
+    return R::FindPropertyOffset(cls, L"slotName");
 }
 
 constexpr const wchar_t* kTripAuthors[] = {L"puddle_C", L"insomniac_C"};
@@ -213,8 +219,14 @@ sg::Verdict OnLoadLevelPre(const sg::Call& call) {
     void* author = *reinterpret_cast<void* const*>(call.locals + sAuthorOff);
 
     if (!R::NameEquals(level, kMenuLevel)) {
-        // Sub-level travels (e.g. sl_caves, backrooms) end the session in a single-world co-op game:
-        // refuse while running in Gameplay so both host and clients stay connected (VOTV-MP/Multivoid#380).
+        // Authorized synchronized group area travel (untitled_1 <-> sl_caves) passes through.
+        const std::wstring levelStr = R::ToString(level);
+        if (coop::area_travel_sync::IsAuthorizedTravel(levelStr)) {
+            return sg::Verdict::Run;
+        }
+        // Uncoordinated / disallowed sub-level travels (e.g. sl_woid, sl_goop, backrooms) end the
+        // session in a single-world co-op game: refuse while running in Gameplay so both host and
+        // clients stay connected (VOTV-MP/Multivoid#380).
         coop::net::Session* s = g_session.load(std::memory_order_acquire);
         if (s && s->running() && !R::NameEquals(level, kMainMap) &&
             ue_wrap::world_identity::CurrentWorldKind() == ue_wrap::world_identity::WorldKind::Gameplay) {

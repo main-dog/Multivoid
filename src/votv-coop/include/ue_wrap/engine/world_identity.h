@@ -47,10 +47,13 @@ void* WorldOf(void* obj);
 // positive Other, and neither may fire on Unknown.
 enum class WorldKind : uint8_t {
     Unknown = 0,  // not determinable this instant: boot, mid-travel, or Degraded()
-    Gameplay,     // the untitled_1 map -- every mode; the SAVE selects story vs sandbox
-    Other,        // a world that is not the gameplay map: menu, preLoad, a tutorial map
+    Gameplay,     // untitled_1 or sl_caves -- every mode; the SAVE selects story vs sandbox
+    Other,        // a world that is not a gameplay map: menu, preLoad, a tutorial map
 };
 WorldKind CurrentWorldKind();
+
+// True when the current gameplay world is sl_caves. Updated on the game thread inside the refresh.
+bool IsInCavesWorld();
 
 // Bumped every time CurrentWorld is observed to change: a cheap staleness token for callers
 // that would rather compare one integer than two pointers. Starts at 1, so a zero-initialised

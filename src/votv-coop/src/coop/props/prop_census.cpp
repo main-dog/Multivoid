@@ -165,7 +165,8 @@ SeedCounts SeedWalk_(std::vector<void*>* outNewActors) {
                 void* cand = R::ObjectAt(i);
                 if (!cand || R::ClassOf(cand) != worldCls) continue;
                 if (!R::IsLive(cand)) continue;
-                if (R::ToString(R::NameOf(cand)).find(L"ntitled") == std::wstring::npos) continue;
+                const R::FName wn = R::NameOf(cand);
+                if (!R::NameContains(wn, L"ntitled") && !R::NameContains(wn, L"sl_caves")) continue;
                 w = cand;
                 break;
             }

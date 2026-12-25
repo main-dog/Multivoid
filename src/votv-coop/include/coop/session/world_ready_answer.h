@@ -21,6 +21,12 @@ namespace coop::world_ready_answer {
 // Game thread, from the event_feed drain.
 void OnAnnounce(coop::net::Session& session, int slot);
 
+// Grant one MV-H34-exempt ClientWorldReady replay credit for an authorized group area travel.
+void GrantAreaTravelReplay(int slot);
+
+// Flush any client ClientWorldReady announces that arrived while the host was travelling between areas.
+void FlushDeferredAreaTravel(coop::net::Session& session);
+
 namespace dev {
 // Default off; the throwjoin drill's. While a slot is held, its FIRST announce is deferred: the slot stays not
 // world-ready (so every fan-out skips it) and its join gate stays held, the way container_act_host's HoldReplies keeps a

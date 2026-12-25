@@ -85,6 +85,9 @@
 #include "coop/props/prop_act_request.h"  // a client's take or use of a shared prop, asked first and replayed on a grant
 #include "coop/props/prop_spawn_authoring.h"  // a PLAYER's spawn verb vs the world's own spawns
 #include "coop/creatures/kerfur_convert.h"  // host-authoritative kerfur on/off conversion (the dupe fix)
+#include "coop/creatures/kerfur_color_sync.h"  // custom-colour Kerfur Omega / Kerfus hsv sync
+#include "coop/props/chip_scrap_sync.h"        // shovel/rake trash pile scoop (#404)
+#include "coop/world/area_travel_sync.h"       // synchronized sl_caves <-> untitled_1 travel
 #include "coop/creatures/kerfur_command.h"  // host-authoritative kerfur menu command relay, serving the requester
 #include "coop/creatures/kerfur_command_seat.h"  // the one seat where an Omega's radial command is decided, on every route
 #include "coop/creatures/kerfur_command_wire.h"  // a kerfur command's chunks, dropped with the peer that sent them
@@ -370,6 +373,9 @@ void Install(coop::net::Session& session) {
     coop::prop_drop_intent::Install(&session);  // CLIENT FinishSpawn post-hook (chains after host_spawn_watcher's) -> place detect -> host DROP INTENT
     coop::kerfur_entity::SetSession(&session);  // the stable-KerfurId authority table: the session for the host id-allocation role gate and the broadcasts
     coop::kerfur_convert::Install(&session);  // host-authoritative kerfur on/off conversion (a client's verb refused -> request; the host's verb converges at its return)
+    coop::kerfur_color_sync::Install(&session);  // custom-colour Kerfur Omega / Kerfus hsv sync
+    coop::chip_scrap_sync::Install(&session);    // shovel/rake trash pile scoop (#404)
+    coop::area_travel_sync::Install(&session);   // synchronized sl_caves <-> untitled_1 travel
     coop::served_player::Install(&session);  // HOST: the player-0 read seams the next two lanes serve through
     coop::kerfus_lanes::Install(session);  // the plain kerfur: a client refuses its brain and its verbs, the host sends its state
     coop::kerfur_command::Install(&session);  // host-authoritative kerfur menu relay, serving the requester
@@ -650,6 +656,9 @@ DisconnectStats DisconnectAll() {
     coop::rider_hold::OnDisconnect();  // last: any movement still held ticks again
     coop::balance_sync::OnDisconnect();  // reset the balance broadcast dedup
     coop::spill_sync::OnDisconnect();
+    coop::chip_scrap_sync::OnDisconnect();
+    coop::kerfur_color_sync::OnDisconnect();
+    coop::area_travel_sync::OnDisconnect();
     // Last, after every element drain: the client's transfer state, its received identity map and
     // the ephemeral zcoop_<pid> slot the join wrote. The map's binds resolve against Elements, so
     // it must outlive their drain; the slot file is read once at the join and never again, and a
@@ -793,6 +802,10 @@ void TickGameplay(coop::net::Session& session, bool isConnected, bool isHost,
     { PP::Scope _s{PP::Bucket::Balance};       coop::balance_sync::Tick(); }  // host polls saveSlot.Points + broadcasts on change; client retries the pending mirror apply
     { PP::Scope _s{PP::Bucket::Balance};       ue_wrap::ScopedWalkTimer _w{"sync:upgrades"}; coop::upgrade_sync::Tick(session); }  // host polls the upgrade struct + broadcasts on change, and runs one queued purchase a tick a client; client retries the pending mirror
     coop::dev::dev_lanes::TickProbes(session, isConnected, isHost);  // [dev] the RE probes, each self-installing when its knob is set
+    { PP::Scope _s{PP::Bucket::Interactable};  coop::chip_scrap_sync::Tick(); }
+    { PP::Scope _s{PP::Bucket::Interactable};  coop::kerfur_color_sync::Tick(); }
+    { PP::Scope _s{PP::Bucket::Interactable};  coop::kerfur_convert::PaintGamerCopies(); }
+    { PP::Scope _s{PP::Bucket::Interactable};  coop::area_travel_sync::Tick(); }
 }
 
 }  // namespace coop::subsystems

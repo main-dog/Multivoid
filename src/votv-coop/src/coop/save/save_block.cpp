@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cwctype>
 
 namespace coop::save_block {
 
@@ -21,6 +22,19 @@ namespace {
 
 // The session whose role the gate reads at the moment a save fires.
 std::atomic<coop::net::Session*> g_session{nullptr};
+// Active depth of ScopedScratchAreaWrite (game thread only).
+int g_scratchAreaWriteDepth = 0;
+
+bool ContainsIgnoreCase(const wchar_t* hay, const wchar_t* needle) {
+    if (!hay || !needle || !*needle) return false;
+    for (const wchar_t* p = hay; *p; ++p) {
+        const wchar_t* a = p;
+        const wchar_t* b = needle;
+        while (*a && *b && std::towlower(*a) == std::towlower(*b)) { ++a; ++b; }
+        if (!*b) return true;
+    }
+    return false;
+}
 
 // --- Part 3 state: the native save-cycle gate (see the header) ---
 // The gamemode disableSave is held on, by slot, serial and world, taken from the world singleton
@@ -65,6 +79,11 @@ bool WorldSaveGate(const ue_wrap::save_write_hook::Write& write) {
     coop::net::Session* s = g_session.load(std::memory_order_acquire);
     const bool client = s && s->running() && s->role() == coop::net::Role::Client;
     if (!client && !MirrorWorldIsCurrent()) return true;
+    if (g_scratchAreaWriteDepth > 0 && ContainsIgnoreCase(write.folder, L"zcoop_")) {
+        UE_LOGI("save_block: ALLOWED scoped client scratch write %ls%ls in '%ls'",
+                write.slot, write.extension, write.folder);
+        return true;
+    }
     LogBlockedSave(write);
     return false;
 }
@@ -113,5 +132,8 @@ void Tick(coop::net::Session* session) {
                 g_gm.Raw(), static_cast<unsigned>(g_disableSaveOff), g_disableSaveMask);
     }
 }
+
+ScopedScratchAreaWrite::ScopedScratchAreaWrite() { ++g_scratchAreaWriteDepth; }
+ScopedScratchAreaWrite::~ScopedScratchAreaWrite() { --g_scratchAreaWriteDepth; }
 
 }  // namespace coop::save_block
