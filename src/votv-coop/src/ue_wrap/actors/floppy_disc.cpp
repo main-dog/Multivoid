@@ -8,6 +8,7 @@
 #include "ue_wrap/core/reflection.h"
 
 #include <chrono>
+#include <map>
 
 namespace ue_wrap::floppy_disc {
 namespace {
@@ -22,6 +23,7 @@ int32_t g_offData      = -1;
 int32_t g_offReadWrites = -1;
 bool    g_resolved     = false;
 uint64_t g_nextTryMs   = 0;
+std::map<void*, int32_t> g_defaultReadWrites;
 
 uint64_t NowMs() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -69,16 +71,25 @@ bool ReadDiscContent(void* discActor, DiscContent& out) {
     return true;
 }
 
-bool ReadDefaultReadWrites(int32_t& out) {
-    static int32_t sDefault = -1;   // the class default never changes within a process: read once
-    if (sDefault < 0) {
-        if (!EnsureResolved()) return false;
-        void* cdo = R::FindClassDefaultObject(L"prop_floppyDisc_C");
-        if (!cdo) return false;
-        sDefault = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(cdo) + g_offReadWrites);
+bool ReadDefaultReadWritesForClass(void* cls, int32_t& out) {
+    if (!cls || !IsDiscClass(cls)) return false;
+    const auto it = g_defaultReadWrites.find(cls);
+    if (it != g_defaultReadWrites.end()) {
+        out = it->second;
+        return true;
     }
-    out = sDefault;
+    const std::wstring clsName = R::ToString(R::NameOf(cls));
+    if (clsName.empty()) return false;
+    void* cdo = R::FindClassDefaultObject(clsName.c_str());
+    if (!cdo) return false;
+    const int32_t value = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(cdo) + g_offReadWrites);
+    g_defaultReadWrites[cls] = value;
+    out = value;
     return true;
+}
+
+bool ReadDefaultReadWrites(int32_t& out) {
+    return EnsureResolved() && ReadDefaultReadWritesForClass(g_cls, out);
 }
 
 bool DiscLeafOk(const save_record::SaveRecord& r, int32_t maxReadWrites, const char** why) {
@@ -109,6 +120,7 @@ void ResetCache() {
     g_offData = g_offReadWrites = -1;
     g_resolved = false;
     g_nextTryMs = 0;
+    g_defaultReadWrites.clear();
 }
 
 }  // namespace ue_wrap::floppy_disc

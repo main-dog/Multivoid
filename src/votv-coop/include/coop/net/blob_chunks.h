@@ -38,13 +38,30 @@ inline uint64_t Fnv64(const uint8_t* p, size_t n) {
 }
 inline uint64_t Fnv64(const std::vector<uint8_t>& b) { return Fnv64(b.data(), b.size()); }
 
-// The transport ceiling: 255 chunks x the inline chunk payload. A blob past this NEVER sends
-// (ChunkAndSend warns and returns false before any chunk), so a caller with unbounded content must
-// bound BELOW this and check the return -- an ignored false on a canonical path is a silent
-// permanent divergence.
+// The transport ceiling: 255 chunks x the inline chunk payload. Blobs up to this travel raw
+// (unchanged wire format). Blobs between MaxBlobBytes() and MaxInflatedBytes() are transparently
+// deflated with a 4-byte raw-length prefix and kChunkFlagDeflated set in BlobChunkPayload::chunkLen;
+// one that does not deflate into 255 chunks NEVER sends (returns false before any chunk).
+inline constexpr uint16_t kChunkFlagDeflated = 0x8000u;
+inline constexpr uint16_t kChunkLenMask      = 0x7FFFu;
+static_assert(sizeof(coop::net::BlobChunkPayload{}.data) < kChunkFlagDeflated,
+              "BlobChunkPayload::data must leave bit 15 of chunkLen free");
+
 inline constexpr size_t MaxBlobBytes() {
     return sizeof(coop::net::BlobChunkPayload{}.data) * 255;
 }
+
+// Maximum uncompressed blob accepted across the deflate-backed chunk transport.
+inline constexpr size_t MaxInflatedBytes() {
+    return 512u * 1024u;
+}
+
+// Encode `raw` for the chunk wire: raw verbatim when <= MaxBlobBytes(), otherwise
+// `[u32 rawLen][deflate]` when <= MaxInflatedBytes() and the deflated form fits MaxBlobBytes().
+bool EncodeForWire(const std::vector<uint8_t>& raw, std::vector<uint8_t>& outWire, bool& outDeflated);
+
+// True when `raw` fits on the chunk wire (verbatim or deflated). Optionally writes wire byte count.
+bool FitsOnWire(const std::vector<uint8_t>& raw, size_t* wireBytesOut = nullptr);
 
 // Ship one blob as BlobChunkPayload chunks under `kind` with per-sender id `seq`. True only if
 // every chunk was accepted.
@@ -83,6 +100,7 @@ public:
 private:
     struct Assembly {
         uint8_t expectChunks = 0, gotChunks = 0;
+        bool deflated = false;
         std::vector<uint8_t> blob;
         std::chrono::steady_clock::time_point started{};
     };

@@ -84,14 +84,16 @@ bool ReadHostCargo(Items& out) {
 
 // Ship the entries whole to every peer, or to one slot (slot >= 0). True when every chunk was accepted.
 bool Send(coop::net::Session* s, const Items& items, int slot) {
-    if (cw::SliceBytes(items) > coop::blob_chunks::MaxBlobBytes()) {
+    const std::vector<uint8_t> blob = cw::Pack(kDroneEid, items);
+    if (!coop::blob_chunks::FitsOnWire(blob)) {
         if (!g_tooBigSaid) {
             g_tooBigSaid = true;
-            UE_LOGW("drone_cargo: %zu entries are past the blob ceiling -- not sent", items.size());
+            UE_LOGW("drone_cargo: %zu entries (%zu B) exceed the wire ceiling -- not sent",
+                    items.size(), blob.size());
         }
         return false;
     }
-    const std::vector<uint8_t> blob = cw::Pack(kDroneEid, items);
+    g_tooBigSaid = false;
     const uint32_t seq = g_seq++;
     return slot < 0 ? coop::blob_chunks::SendBlob(s, coop::net::ReliableKind::DroneCargo, seq, blob)
                     : coop::blob_chunks::SendBlobToSlot(s, slot, coop::net::ReliableKind::DroneCargo, seq, blob);
@@ -235,6 +237,7 @@ void OnDisconnect() {
     g_sentHash = 0;
     g_nextPollMs = 0;
     g_nextSweepMs = 0;
+    g_tooBigSaid = false;
     g_refusalSaid[0] = g_refusalSaid[1] = false;
     for (uint64_t& ms : g_truthMs) ms = 0;
 }

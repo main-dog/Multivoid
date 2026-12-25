@@ -15,13 +15,16 @@
 #include "coop/props/container_target.h"
 
 #include "ue_wrap/actors/container_inventory.h"
+#include "ue_wrap/actors/prop.h"
 #include "ue_wrap/actors/save_record.h"   // IsPropClass
 #include "ue_wrap/actors/prop_gather.h"
 #include "ue_wrap/core/class_load.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/object_index.h"
+#include "ue_wrap/core/reflection.h"
 
 #include <algorithm>
+#include <cwchar>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,8 +56,33 @@ cre::EditResult ReadFit(uint32_t eid, const II::Item& rec, bool& countAtCap, boo
     }
     if (r != cre::EditResult::Done) return r;
     countAtCap = recs.size() >= csw::kMaxRecords;
-    bytesOver = csw::SliceBytes(recs) + IW::ItemBytes(rec) > coop::blob_chunks::MaxBlobBytes();
+    const size_t rawBytes = csw::SliceBytes(recs) + IW::ItemBytes(rec);
+    if (rawBytes <= coop::blob_chunks::MaxBlobBytes()) {
+        bytesOver = false;
+    } else if (rawBytes > coop::blob_chunks::MaxInflatedBytes()) {
+        bytesOver = true;
+    } else {
+        recs.push_back(rec);
+        const std::vector<uint8_t> packed = csw::Pack(eid, recs);
+        bytesOver = !coop::blob_chunks::FitsOnWire(packed);
+    }
     return cre::EditResult::Done;
+}
+
+// Blueprint prop_C subclasses (e.g. prop_floppyDisc_Wh_C with CDO name 'floppy_4') are absent from
+// propRenderer->Names. Vanilla lib_C::Get Volume returns volume=0, valid=true for them. Accept a
+// name missing from propRenderer->Names only when it matches the subclass's own CDO name, keeping
+// forged names on base prop_C refused as put_unknown_name.
+bool MatchesSubclassCdoName(void* cls, const std::wstring& name) {
+    if (!cls || name.empty()) return false;
+    void* baseProp = ue_wrap::object_index::ClassByName(L"prop_C");
+    if (!baseProp) baseProp = ue_wrap::reflection::FindClass(L"prop_C");
+    if (cls == baseProp) return false;
+    const std::wstring clsName = ue_wrap::reflection::ToString(ue_wrap::reflection::NameOf(cls));
+    if (clsName.empty()) return false;
+    void* cdo = ue_wrap::reflection::FindClassDefaultObject(clsName.c_str());
+    const std::wstring cdoName = cdo ? ue_wrap::prop::GetPropNameString(cdo) : std::wstring();
+    return !cdoName.empty() && _wcsicmp(cdoName.c_str(), name.c_str()) == 0;
 }
 
 }  // namespace
@@ -100,6 +128,10 @@ void ReadPutInputs(uint8_t slot, uint32_t eid, const II::Item& record, bool slow
     p.maxVolume = t.maxVolume;
     p.totalVolume = t.totalVolume;
     p.volumeRead = pg::VolumeOfName(name, p.volume, p.volumeKnown);
+    if (p.volumeRead && !p.volumeKnown && MatchesSubclassCdoName(cls, name)) {
+        p.volumeKnown = true;
+        p.volume = 0.f;
+    }
     p.volume *= static_cast<float>(std::max<uint8_t>(1, record.amount));   // a stack is as many units as its amount
     if (!p.volumeRead || !p.volumeKnown || (!t.infinite && p.totalVolume + p.volume > p.maxVolume)) return;
     switch (ReadFit(eid, record, p.countAtCap, p.bytesOver)) {

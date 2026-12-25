@@ -377,11 +377,14 @@ bool SendBody(coop::net::Session* s, int peerSlot, const std::wstring& key,
               const std::vector<uint8_t>& data, size_t* bytesOut = nullptr) {
     const std::vector<uint8_t> body = BuildBody(key, data);
     if (bytesOut) *bytesOut = body.size();
-    if (body.size() > coop::disc_record::MaxBodyBytes()) {
-        UE_LOGW("prop_save_data: record for key '%ls' is %zu B, over the %zu cap -- REFUSED, not "
-                "truncated; that prop's state stays where it is. If this fires on a legitimate "
-                "prop the cap is wrong, not the prop.",
-                key.c_str(), body.size(), coop::disc_record::MaxBodyBytes());
+    if (body.size() > coop::disc_record::MaxBodyBytes() || !coop::blob_chunks::FitsOnWire(body)) {
+        if (g_oversizeLogged.size() >= kMaxOversizeLogged) g_oversizeLogged.clear();
+        if (g_oversizeLogged.insert(key).second) {
+            UE_LOGW("prop_save_data: record for key '%ls' is %zu B, over the %zu wire cap -- REFUSED, not "
+                    "truncated; that prop's state stays where it is. If this fires on a legitimate "
+                    "prop the cap is wrong, not the prop.",
+                    key.c_str(), body.size(), coop::disc_record::MaxBodyBytes());
+        }
         return false;
     }
     const bool host = PT::SessionIsHost();

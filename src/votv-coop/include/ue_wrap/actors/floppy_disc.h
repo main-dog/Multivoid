@@ -40,8 +40,12 @@ struct DiscContent {
 
 bool ReadDiscContent(void* discActor, DiscContent& out);
 
-// The disc class's default `readWrites` (prop_floppyDisc_C's default object, the most a disc holds; it only counts down, and
-// no skin overrides it), read once. False until the class loads. Game thread.
+// The disc class's default `readWrites` (the most a disc of `cls` holds; it only counts down, e.g. floppy 32,
+// blue disc 512, zip drive 1024), read from that class's CDO and cached until ResetCache(). False when `cls` is
+// not a prop_floppyDisc_C variant or its CDO is unavailable. Game thread.
+bool ReadDefaultReadWritesForClass(void* cls, int32_t& out);
+
+// Convenience wrapper for base prop_floppyDisc_C. Game thread.
 bool ReadDefaultReadWrites(int32_t& out);
 
 // Pure: a disc record's leaf values are ones a game disc can hold: `readWrites` (ints[0][0]) within 0..`maxReadWrites` (the

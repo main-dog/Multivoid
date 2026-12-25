@@ -10,6 +10,7 @@
 #include "coop/props/container_act_request.h"
 #include "coop/props/container_act_request_internal.h"
 
+#include "coop/net/blob_chunks.h"
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
 #include "coop/player/players_registry.h"
@@ -163,7 +164,8 @@ sg::Verdict AskPutRecord(PutKind kind, uint32_t eid, void* container, const II::
         return sg::Verdict::Cancel;
     }
     const std::vector<uint8_t> wire = IW::ItemWire(rec);
-    if (wire.size() > IW::kMaxItemBytes - caw::kPutStoredSlack) {
+    if (wire.size() > IW::kMaxItemBytes - caw::kPutStoredSlack ||
+        (wire.size() + 12 > coop::blob_chunks::MaxBlobBytes() && !coop::blob_chunks::FitsOnWire(wire))) {
         UE_LOGW("container_act: put eid=%u: the %ls is past the byte cap a put may ask", eid,
                 II::ClassLeaf(rec).c_str());
         ShowBadReason();

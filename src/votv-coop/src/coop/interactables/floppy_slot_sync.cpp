@@ -178,12 +178,12 @@ void ParkUnsendable(FS::DeviceKind kind, size_t index, void* device, const char*
     g_retry.erase(key);
 }
 
-// A slot that packs within the ceiling, or nothing.
+// A slot that packs within the ceiling (raw or deflated), or nothing.
 bool PackOne(uint8_t index, const Slot& cur, std::vector<uint8_t>& out) {
     out.clear();
     out.push_back(index);
     PackSlot(out, cur);
-    return out.size() <= coop::disc_record::MaxBodyBytes();
+    return out.size() <= coop::disc_record::MaxBodyBytes() && coop::blob_chunks::FitsOnWire(out);
 }
 
 // Pack a set of devices into canonical blobs, split at the slot cap so one huge slot cannot take
@@ -205,10 +205,28 @@ std::vector<std::vector<uint8_t>> PackCanonicalSet(
                 ++i;
                 continue;
             }
-            // Keep a whole entry together, and the blob within what one blob carries once its head is on.
+            // Keep a whole entry together, and multi-entry batches within the raw blob size so
+            // small slots stay fast; a single entry between MaxBlobBytes() and MaxInflatedBytes()
+            // travels deflated on its own.
             if (count > 0 && body.size() + one.size() + coop::disc_record::kSlotSetHeadBytes >
                                  coop::blob_chunks::MaxBlobBytes())
                 break;
+            if (count == 0 && one.size() + coop::disc_record::kSlotSetHeadBytes >
+                                  coop::blob_chunks::MaxBlobBytes()) {
+                std::vector<uint8_t> singleBlob;
+                singleBlob.push_back(kOpCanonical);
+                singleBlob.push_back(static_cast<uint8_t>(kind));
+                PutU32(singleBlob, GenOf(kind));
+                PutU16(singleBlob, 1);
+                singleBlob.insert(singleBlob.end(), one.begin(), one.end());
+                if (!coop::blob_chunks::FitsOnWire(singleBlob)) {
+                    if (droppedOut) droppedOut->push_back(entries[i].first);
+                } else {
+                    blobs.push_back(std::move(singleBlob));
+                }
+                ++i;
+                break;
+            }
             body.insert(body.end(), one.begin(), one.end());
             ++count;
             ++i;

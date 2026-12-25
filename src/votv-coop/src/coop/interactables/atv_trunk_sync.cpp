@@ -120,14 +120,16 @@ bool ReadTrunk(void* atv, Items& out) {
 
 // Ship the entries whole to every peer, or to one slot (slot >= 0). True when every chunk was accepted.
 bool Send(coop::net::Session* s, uint32_t eid, const Items& items, int slot) {
-    if (cw::SliceBytes(items) > coop::blob_chunks::MaxBlobBytes()) {
+    const std::vector<uint8_t> blob = cw::Pack(eid, items);
+    if (!coop::blob_chunks::FitsOnWire(blob)) {
         if (!g_tooBigSaid) {
             g_tooBigSaid = true;
-            UE_LOGW("atv_trunk: %zu entries are past the blob ceiling -- not sent", items.size());
+            UE_LOGW("atv_trunk: %zu entries (%zu B) exceed the wire ceiling -- not sent",
+                    items.size(), blob.size());
         }
         return false;
     }
-    const std::vector<uint8_t> blob = cw::Pack(eid, items);
+    g_tooBigSaid = false;
     const uint32_t seq = g_seq++;
     return slot < 0 ? coop::blob_chunks::SendBlob(s, coop::net::ReliableKind::AtvTrunk, seq, blob)
                     : coop::blob_chunks::SendBlobToSlot(s, slot, coop::net::ReliableKind::AtvTrunk, seq, blob);
@@ -301,6 +303,7 @@ void OnDisconnect() {
     g_clashSaid.clear();
     g_nextPollMs = 0;
     g_nextSweepMs = 0;
+    g_tooBigSaid = false;
     g_refusalSaid = false;
 }
 

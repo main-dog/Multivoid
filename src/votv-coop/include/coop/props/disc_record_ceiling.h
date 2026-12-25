@@ -17,8 +17,8 @@ namespace coop::disc_record {
 // The head of the slot lane's canonical blob, before its first entry: [u8 op][u8 deviceKind][u32 generation][u16 count].
 inline constexpr size_t kSlotSetHeadBytes = 8;
 
-// The transport's largest blob, less that head: the largest slot entry ([u8 index][slot]) or record body a peer can send.
-inline constexpr size_t kTransportBodyBytes = coop::blob_chunks::MaxBlobBytes() - kSlotSetHeadBytes;
+// The transport's largest inflated blob, less that head: the largest slot entry ([u8 index][slot]) or record body a peer can send.
+inline constexpr size_t kTransportBodyBytes = coop::blob_chunks::MaxInflatedBytes() - kSlotSetHeadBytes;
 
 // The ceiling in force. A body over it is refused, never cut: half a record through loadData is worse than none.
 size_t MaxBodyBytes();

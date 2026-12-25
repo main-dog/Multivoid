@@ -12,7 +12,9 @@
 #include "coop/props/container_birth.h"
 #include "coop/props/container_contents_sync.h"
 #include "ue_wrap/actors/container_inventory.h"
+#include "ue_wrap/actors/prop.h"
 #include "ue_wrap/core/log.h"
+#include "ue_wrap/core/object_index.h"
 #include "ue_wrap/core/reflection_props.h"
 #include "ue_wrap/core/script_gate.h"
 #include "ue_wrap/facts/function_row.h"
@@ -28,10 +30,11 @@ namespace R  = ue_wrap::reflection;
 namespace sg = ue_wrap::script_gate;
 namespace ci = ue_wrap::container_inventory;
 
-constexpr int kVerbAdd      = 1;   // addItemAsObject, addItemAdvanced, trimInventory: the component itself changed
-constexpr int kVerbRemove   = 2;   // removeInventoryItem
-constexpr int kVerbTransfer = 3;   // transferFromInvToInf: the component in its `to` parameter changed
-constexpr int kTagDrop      = 4;   // the inventory screen's dropItems
+constexpr int kVerbAdd         = 1;   // addItemAdvanced, trimInventory: the component itself changed
+constexpr int kVerbRemove      = 2;   // removeInventoryItem
+constexpr int kVerbTransfer    = 3;   // transferFromInvToInf: the component in its `to` parameter changed
+constexpr int kTagDrop         = 4;   // the inventory screen's dropItems
+constexpr int kVerbAddAsObject = 5;   // addItemAsObject (separate tag to cancel client prop_dronesack_C overlaps)
 
 UE_FACT_FN(kRowAddAsObject, "container_writer_watch", L"inventoryComponent_C", L"addItemAsObject", Declared);
 UE_FACT_FN(kRowAddAdvanced, "container_writer_watch", L"inventoryComponent_C", L"addItemAdvanced", Declared);
@@ -44,6 +47,7 @@ std::atomic<coop::net::Session*> g_session{nullptr};
 
 bool g_verbsRegistered = false;
 bool g_verbEntered = false;   // the watch has fired at least once on this peer
+bool g_droneSackCancelSaid = false;
 
 // The extraction latch: set at dropItems' entry and cleared at its exit, so it is live exactly while the screen spawns
 // the items it drops; prop_drop_intent consumes it at such an item's FinishSpawn enqueue. Atomic exchange, so the
@@ -99,6 +103,20 @@ sg::Verdict OnVerbEntry(const sg::Call& br) {
     if (eid == static_cast<uint32_t>(coop::element::kInvalidId)) return sg::Verdict::Run;
     // Resolve identity AT THE EDGE; the lane derefs nothing later.
     if (!IsHost() && !coop::props::container_birth::IsBirthSlice(eid)) {
+        // A prop dropped into a shared drone sack triggers addItemAsObject on both peers; on a client that call
+        // destroys the local prop and files it only into the client's mirror. Cancel it so the host files the drop
+        // and publishes the canonical sack contents (#111 / #377).
+        if (br.tag == kVerbAddAsObject) {
+            void* sackCls = ue_wrap::object_index::ClassByName(L"prop_dronesack_C");
+            if (sackCls && ue_wrap::prop::WalksToBase(R::ClassOf(owner), sackCls)) {
+                if (!g_droneSackCancelSaid) {
+                    g_droneSackCancelSaid = true;
+                    UE_LOGI("container_contents: client addItemAsObject on shared prop_dronesack_C cancelled "
+                            "-- host files dropped props");
+                }
+                return sg::Verdict::Cancel;
+            }
+        }
         // The verb runs, not cancelled: a writer that spawns an actor and then absorbs it would leave the
         // spawned actor behind; the host's truth restores the copy.
         coop::props::container_contents_sync::ForgetApplied(eid);
@@ -123,7 +141,7 @@ void Install(coop::net::Session* session) { g_session.store(session, std::memory
 void Tick() {
     if (g_verbsRegistered) return;
     g_verbsRegistered =
-        sg::WatchName(kRowAddAsObject, kVerbAdd, &OnVerbEntry, nullptr) &&
+        sg::WatchName(kRowAddAsObject, kVerbAddAsObject, &OnVerbEntry, nullptr) &&
         sg::WatchName(kRowAddAdvanced, kVerbAdd, &OnVerbEntry, nullptr) &&
         sg::WatchName(kRowTrim, kVerbAdd, &OnVerbEntry, nullptr) &&
         sg::WatchName(kRowRemove, kVerbRemove, &OnVerbEntry, nullptr) &&
@@ -139,7 +157,10 @@ void Tick() {
     }
 }
 
-void OnDisconnect() { g_verbEntered = false; }
+void OnDisconnect() {
+    g_verbEntered = false;
+    g_droneSackCancelSaid = false;
+}
 
 bool ExtractInFlight() { return g_extractInFlight.exchange(false, std::memory_order_relaxed); }
 

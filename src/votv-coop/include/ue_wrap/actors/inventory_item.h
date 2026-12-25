@@ -53,8 +53,8 @@ inline bool ItemName(const Item& it, std::wstring& out) {
 // "prop_apple_C"); the whole string when it has no '.'.
 std::wstring ClassLeaf(const Item& it);
 
-// The upper bound on actorData a peer's word is held to: a real actor's stream is a few kilobytes.
-inline constexpr size_t kMaxActorData = 64 * 1024;
+// The upper bound on actorData a peer's word is held to: raised to fit nested full containers and zip drives.
+inline constexpr size_t kMaxActorData = 256 * 1024;
 
 // Resolve the layout. False until both structs are loaded and every member checks out; asked again at most once
 // a second, so a call before the world is up costs one bounded lookup.

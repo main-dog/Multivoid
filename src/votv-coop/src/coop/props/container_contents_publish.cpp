@@ -55,6 +55,7 @@ std::set<uint32_t> g_retry;
 uint64_t g_noReadyRefusals = 0;
 uint64_t g_noReadyRetries = 0;
 std::set<uint32_t> g_noReadyEids;   // the containers whose fan-out met such a refusal
+std::set<uint32_t> g_oversizeEids;  // containers already warned as past the wire cap
 
 bool NoReadyRetryRed() {
     static const bool s = coop::config::ResolveFlag(coop::config_registry::rows::container_retry_red);
@@ -94,11 +95,15 @@ bool BroadcastContainer(coop::net::Session* s, uint32_t eid, void* inv, int toSl
             return true;  // unchanged -- say nothing
     }
     const std::vector<uint8_t> blob = cw::Pack(eid, recs);
-    if (blob.size() > coop::blob_chunks::MaxBlobBytes()) {
-        UE_LOGW("container_contents: eid=%u blob %zu B exceeds the transport ceiling -- dropped "
-                "(contents stay diverged; there is no bulk path)", eid, blob.size());
+    if (!coop::blob_chunks::FitsOnWire(blob)) {
+        if (g_oversizeEids.insert(eid).second) {
+            UE_LOGW("container_contents: eid=%u blob %zu B exceeds the wire ceiling (%zu B inflated / %zu B deflated) "
+                    "-- dropped (said once per container)",
+                    eid, blob.size(), coop::blob_chunks::MaxInflatedBytes(), coop::blob_chunks::MaxBlobBytes());
+        }
         return true;
     }
+    g_oversizeEids.erase(eid);
     if (toSlot < 0 && s && !s->AnyWorldReadyPeer()) {
         // The fan-out skips a slot that is not world-ready, so with no world-ready peer nobody
         // could take it, and it is not attempted: a send would only be refused and warn that it
@@ -209,6 +214,7 @@ void ResetPublish() {
     g_noReadyRefusals = 0;
     g_noReadyRetries = 0;
     g_noReadyEids.clear();
+    g_oversizeEids.clear();
     g_sent.clear();
 }
 
