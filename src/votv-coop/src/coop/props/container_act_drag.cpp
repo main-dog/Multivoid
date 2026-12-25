@@ -74,7 +74,21 @@ sg::Verdict PreAddAdvanced(const sg::Call& c) {
     if (!s || s->role() == coop::net::Role::Host) return sg::Verdict::Run;
     void* const inv = c.object;
     void* const screen = cv::Screen();
-    if (!inv || !screen || c.callerObject != screen) return sg::Verdict::Run;
+    if (!inv) return sg::Verdict::Run;
+    if (!screen || c.callerObject != screen) {
+        // Non-UI callers outside the inventory component itself (e.g. a flashlight battery removed
+        // over the canvas) must not mutate a shared container mirror locally on a client.
+        if (c.callerObject != nullptr && c.callerObject != inv) {
+            uint32_t nonUiEid = 0;
+            if (SharedTargetOfInventory(inv, nonUiEid) != Target::Own) {
+                UE_LOGI("container_act: cancelled non-screen addItemAdvanced on shared target eid=%u (caller=%ls)",
+                        static_cast<unsigned>(nonUiEid), R::ClassNameOf(c.callerObject).c_str());
+                ShowBadReason();
+                return sg::Verdict::Cancel;
+            }
+        }
+        return sg::Verdict::Run;
+    }
     uint32_t eid = 0;
     switch (SharedTargetOfInventory(inv, eid)) {
     case Target::Own:

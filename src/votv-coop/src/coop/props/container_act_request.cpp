@@ -75,7 +75,7 @@ Latch g_latch;
 
 constexpr size_t kMaxTakes = 64;
 // A drag's puts waiting at once: a mass selection dropped on the canvas asks one per entry.
-constexpr size_t kMaxPuts = 8;
+constexpr size_t kMaxPuts = 16;
 
 // A request whose wait ran out, kept until the host answers it, so a grant that still arrives is answered with an
 // abort and the host's escrow is always ended. Dropped once the host's own deadline has passed: a grant that late finds

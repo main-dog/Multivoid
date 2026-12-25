@@ -281,6 +281,7 @@ constexpr ClientAuthorship AuthorshipOf(ReliableKind k) {
     case ReliableKind::MinerState:
     case ReliableKind::AreaTravelGo:
     case ReliableKind::KerfurColorState:
+    case ReliableKind::OpenContainerGlue:
         return ClientAuthorship::Host;
     }
     return ClientAuthorship::NotAKind;  // a byte value that names no kind: refused like Host

@@ -196,6 +196,10 @@ enum class ReliableKind : uint8_t {
     // LightningStrikePayload.
     LightningStrike = 14,
 
+    // Host to all and joiners: a prop glued inside (or detached from) a prop_openContainer_C.
+    // OpenContainerGluePayload.
+    OpenContainerGlue = 16,
+
     // Any peer: an equipment item's world effect changed, the flashlight first. Names the item
     // class, the sender's element id, the state and the light cone; the receiver applies it to that
     // peer's puppet. ItemActivatePayload.
@@ -4813,6 +4817,16 @@ static_assert(sizeof(KerfurColorIntentPayload) == 20,
               "KerfurColorIntentPayload must be 20 bytes");
 static_assert(sizeof(KerfurColorIntentPayload) <= 256 - 20 - 8,
               "KerfurColorIntentPayload must fit in one reliable datagram");
+
+// HOST->ALL and joiners: a prop glued inside (or detached from) a prop_openContainer_C.
+struct OpenContainerGluePayload {
+    uint32_t containerEid;
+    uint32_t childEid;
+    uint8_t  glued;  // 1 = glued inside containerEid, 0 = detached
+};
+static_assert(sizeof(OpenContainerGluePayload) == 9, "OpenContainerGluePayload must be 9 bytes");
+static_assert(sizeof(OpenContainerGluePayload) <= 256 - 20 - 8,
+              "OpenContainerGluePayload must fit in one reliable datagram");
 
 // The red sky (RedSky): the receiver runs the same gamemode toggle (spawnRedSky) when its sky differs.
 struct RedSkyPayload {

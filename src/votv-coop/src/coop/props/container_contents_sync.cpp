@@ -24,6 +24,7 @@
 #include "coop/net/blob_chunks.h"
 #include "coop/net/session.h"
 #include "coop/session/net_pump.h"
+#include "coop/session/world_load_episode.h"
 #include "ue_wrap/actors/container_inventory.h"
 #include "ue_wrap/actors/inventory_item.h"
 #include "ue_wrap/actors/save_record.h"   // ReadArr
@@ -93,6 +94,12 @@ uint64_t NowMs() {
 bool IsHost() {
     auto* s = g_session.load(std::memory_order_acquire);
     return s && s->role() == coop::net::Role::Host;
+}
+
+bool InClientJoinChurn() {
+    return !IsHost() && (pk::InJoinBracket() ||
+                         coop::world_load_episode::InEpisode() ||
+                         coop::world_load_episode::InReconcileWindow());
 }
 
 
@@ -248,6 +255,8 @@ Ingest ParseAndApply(const std::vector<uint8_t>& blob, uint32_t& outEid, uint8_t
     return outcome;
 }
 
+void ReplayHeld(const uint8_t* bytes, size_t n, int senderSlot);
+
 // The readiness pen's replay: true when the blob was dealt with, false while its container is still
 // not ready. The author rides with the blob because a parked slice must meet the SAME rule it would
 // have met on arrival -- replaying a client's slice as slot 0 would hand it the host's own authority,
@@ -256,6 +265,11 @@ bool ReplayParked(const std::vector<uint8_t>& blob, uint8_t authorSlot) {
     uint32_t eid = 0;
     const Ingest outcome = ParseAndApply(blob, eid, authorSlot, cb::Source::Replay);
     if (outcome == Ingest::NoActor) {
+        if (coop::element::bind_wait::Hold(eid, kContainerContents, authorSlot, &ReplayHeld, blob.data(),
+                                           blob.size(), /*coalesce=*/true)) {
+            return true;
+        }
+        if (InClientJoinChurn()) return false;
         // Parked with no actor (its author had no body yet), or the container went while it waited: the
         // eid was bound once or was never a bind wait, so this is a drop and not a never-bound one.
         UE_LOGW("container_contents: a parked slice for eid=%u met no container on its replay -- dropped", eid);
@@ -361,8 +375,13 @@ void DeliverBlob(std::vector<uint8_t> blob, uint8_t senderSlot) {
         // The container's element is not bound yet: held in bind_wait for the bind, the latest blob
         // winning. Not deferred: no bind is coming for this eid, so there is nothing to wait for.
         if (!coop::element::bind_wait::Hold(eid, kContainerContents, senderSlot, &ReplayHeld, blob.data(),
-                                            blob.size(), /*coalesce=*/true))
+                                            blob.size(), /*coalesce=*/true)) {
+            if (InClientJoinChurn()) {
+                pk::Admit(eid, senderSlot, std::move(blob), NowMs());
+                return;
+            }
             coop::element::bind_wait::NoteNeverBound(kContainerContents, eid);
+        }
         return;
     }
     if (outcome == Ingest::Park) {

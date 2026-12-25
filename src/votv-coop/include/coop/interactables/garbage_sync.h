@@ -13,25 +13,22 @@
 
 #pragma once
 
-namespace coop::net { class Session; }
+#include <cstddef>
+
+namespace coop::net {
+class Session;
+struct OpenContainerGluePayload;
+}
 
 namespace coop::garbage_sync {
 
 // Install both client-side guards. Idempotent, and retried until the classes load, on independent
 // latches so one success does not pre-empt the other's retry.
 //
-// The container guard PRE-intercepts Aprop_openContainer_C::ReceiveTick and checkPickup and cancels
-// the blueprint body when the actor's class is prop_garbageContainer_C -- a pointer compare against
-// the class resolved once at install, which allocates nothing on a tick path. Local pickup still
-// works for the picker; the other peer just does not see the container's internal state update.
-//
-// The spawner guard cancels event_trashPiles' overlap, arirTrasher's trash and the base
-// cleaner's BeginPlay on a client, so the host's rolls are the only ones -- named at the class
-// that DECLARES it, so every variant cancels and no leaf silently resolves to nothing.
-// tool_garbageSpawner is deliberately let through, being a per-shot player action, per principle 6.
-// The underground spawner is NOT gated: it mints only dirthole_item_C, which is outside the sync
-// universe, so suppressing it deleted the client's per-peer loot mounds with no host replacement --
-// dirtholes are per-peer local by doctrine.
+// The container guard PRE-intercepts Aprop_openContainer_C::ReceiveTick (both ProcessEvent and the
+// script-body gate, covering subclasses such as prop_bucket_C's super-call) and cancels the body
+// on a client for every prop_openContainer_C descendant; the host replicates glued itemsInside
+// attachments via OpenContainerGlue.
 void Install();
 
 // Session pointer carrier. Mirrors the prop_lifecycle::SetSession pattern
@@ -40,5 +37,20 @@ void Install();
 // parallel-anim-worker ProcessEvent dispatch shape per
 // ue_wrap/core/game_thread.h:118-120.
 void SetSession(coop::net::Session* session);
+
+// Host 4 Hz itemsInside glue publisher and client pending-glue retry. Game thread.
+void Tick();
+
+// Host connect replay of every currently glued open-container child to `peerSlot`. Game thread.
+void QueueConnectBroadcastForSlot(int peerSlot);
+
+// Client receiver for host-authored OpenContainerGlue attach/detach updates. Game thread.
+void OnOpenContainerGlue(const coop::net::OpenContainerGluePayload& p);
+
+// Clear host glue ledger and client pending retries at disconnect. Game thread.
+void OnDisconnect();
+
+// Diagnostics/drill helper: number of child props currently tracked as glued on the host.
+size_t HostGluedCount();
 
 }  // namespace coop::garbage_sync

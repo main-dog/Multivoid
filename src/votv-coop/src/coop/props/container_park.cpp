@@ -95,6 +95,8 @@ void NoteJoinBracket(bool open, uint64_t nowMs) {
     }
 }
 
+bool InJoinBracket() { return g_joinBracketOpen; }
+
 void Erase(uint32_t eid) { g_parked.erase(eid); }
 
 size_t Size() { return g_parked.size(); }
@@ -153,9 +155,11 @@ bool RunSelftest() {
     Sweep(&ReplayNever, 1000 + kTtlMs);
     check(Size() == kMaxParksPerClient * 4, "an entry inside its TTL is kept");
     NoteJoinBracket(true, 1000);
+    check(InJoinBracket(), "InJoinBracket is true while bracket is open");
     Sweep(&ReplayNever, 1000 + kTtlMs * 10);
     check(Size() == kMaxParksPerClient * 4, "parks do not age while a join bracket is open");
     NoteJoinBracket(false, 5000);
+    check(!InJoinBracket(), "InJoinBracket is false after bracket closes");
     Sweep(&ReplayNever, 5000 + kTtlMs);
     check(Size() == kMaxParksPerClient * 4, "the bracket's close re-stamps every entry");
     Sweep(&ReplayNever, 5001 + kTtlMs);

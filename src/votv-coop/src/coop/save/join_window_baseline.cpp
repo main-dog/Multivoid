@@ -11,7 +11,9 @@
 #include "ue_wrap/actors/prop.h"     // IsChipPile: a grabbed clump belongs to the convert stream
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/engine/engine.h"   // the host's current prop position
+#include "ue_wrap/engine/engine_attach.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>     // the drift log
 #include <string>
@@ -160,6 +162,18 @@ bool AtRest_(void* actor) {
     return lin2 < kRestVelCmS * kRestVelCmS;
 }
 
+int AttachDepth_(void* actor) {
+    int depth = 0;
+    void* cur = actor;
+    while (cur && depth < 8) {
+        void* parent = nullptr;
+        if (!ue_wrap::engine::GetAttachParentActor(cur, parent) || !parent || parent == cur) break;
+        ++depth;
+        cur = parent;
+    }
+    return depth;
+}
+
 // One keyed prop of the diverged flush, for the keyed scan and for the settle phase alike; true when
 // a correction went out. A prop in a hand is the hand's: its stream is continuous and its release
 // carries the pose, so no correction is read for it now. When a correction for it had already gone
@@ -243,9 +257,32 @@ void FlushDivergedPositions_(int peerSlot, bool firstRun) {
         doKeyed = true;
     }
     int sentKeyed = 0, checkedKeyed = 0;
-    for (auto kit = keyedM.begin(); doKeyed && kit != keyedM.end(); ++kit) {
-        ++checkedKeyed;
-        if (FlushKeyedProp_(peerSlot, phase, kit->first, kit->second)) ++sentKeyed;
+    if (doKeyed) {
+        struct AttachedKeyed {
+            coop::element::ElementId eid;
+            ue_wrap::FVector savePos;
+            int depth;
+        };
+        std::vector<AttachedKeyed> attached;
+        for (auto kit = keyedM.begin(); kit != keyedM.end(); ++kit) {
+            coop::element::Element* el = coop::element::Registry::Get().Get(kit->first);
+            void* actor = el ? el->LiveActor() : nullptr;
+            const int depth = actor ? AttachDepth_(actor) : 0;
+            if (depth > 0) {
+                attached.push_back(AttachedKeyed{kit->first, kit->second, depth});
+                continue;
+            }
+            ++checkedKeyed;
+            if (FlushKeyedProp_(peerSlot, phase, kit->first, kit->second)) ++sentKeyed;
+        }
+        if (!attached.empty()) {
+            std::sort(attached.begin(), attached.end(),
+                      [](const AttachedKeyed& a, const AttachedKeyed& b) { return a.depth < b.depth; });
+            for (const AttachedKeyed& item : attached) {
+                ++checkedKeyed;
+                if (FlushKeyedProp_(peerSlot, phase, item.eid, item.savePos)) ++sentKeyed;
+            }
+        }
     }
 
     if (sentPile > 0 || sentKeyed > 0 || firstRun)
@@ -261,9 +298,18 @@ void FlushDivergedPositions_(int peerSlot, bool firstRun) {
 void SettleHandHeld_(int peerSlot) {
     const auto& keyedM = g_blobKeyedXforms[peerSlot];
     auto& handSince = g_handSinceSent[peerSlot];
-    // The set shrinks inside FlushKeyedProp_: walk a copy. Cold: a few props, 2 Hz, 30 s at most.
-    const std::vector<coop::element::ElementId> watched(handSince.begin(), handSince.end());
-    for (const coop::element::ElementId eid : watched) {
+    // The set shrinks inside FlushKeyedProp_: walk a copy, roots before attached children.
+    std::vector<std::pair<coop::element::ElementId, int>> watched;
+    watched.reserve(handSince.size());
+    for (const coop::element::ElementId eid : handSince) {
+        coop::element::Element* el = coop::element::Registry::Get().Get(eid);
+        void* actor = el ? el->LiveActor() : nullptr;
+        watched.emplace_back(eid, actor ? AttachDepth_(actor) : 0);
+    }
+    std::sort(watched.begin(), watched.end(),
+              [](const auto& a, const auto& b) { return a.second < b.second; });
+    for (const auto& [eid, depth] : watched) {
+        (void)depth;
         const auto kit = keyedM.find(eid);
         if (kit != keyedM.end()) FlushKeyedProp_(peerSlot, "settle", eid, kit->second);
     }

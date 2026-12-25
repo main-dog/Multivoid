@@ -16,16 +16,26 @@
 
 #include "coop/interactables/garbage_sync.h"
 
+#include "coop/element/element.h"
+#include "coop/element/registry.h"
+#include "coop/net/net_clock.h"
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
+#include "coop/props/remote_prop.h"
+#include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/game_thread.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/object_index.h"
 #include "ue_wrap/core/reflection.h"
+#include "ue_wrap/core/script_gate.h"
+#include "ue_wrap/engine/engine_attach.h"
 #include "ue_wrap/facts/function_row.h"
 
 #include <atomic>
+#include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace coop::garbage_sync {
 
@@ -47,39 +57,159 @@ coop::net::Session* LoadSession() {
 // a world change.
 std::atomic<bool> g_installed{false};
 
-// The garbage-container class, resolved once at install and reused per tick for a
-// pointer-compare class filter. A per-call class-name search allocated a fresh string on
-// every dispatch, on the blueprint dispatch hot path, one heap allocation per frame per open
-// container; a pointer compare allocates nothing. Only the garbage container is the
-// open-container subclass that matters (the garbage bag derives from the prop base and the
-// bin from the container class, neither on the intercepted target). The compare is EXACT, so a
-// future garbage-only subclass of it would not be caught and would need a descendant test here.
-void* g_garbageContainerCls = nullptr;
+// The open-container base class, resolved once (re-resolved via CachedObjRef if a world reload
+// replaces the class object) so every prop_openContainer_C descendant (garbage container, bowls,
+// plates, baskets, scrap box, bunkhouse drawers, wastebasket, compost bucket, bucket super-call)
+// suppresses local overlap-gluing on clients.
+ue_wrap::CachedObjRef g_openContainerClsRef;
+int32_t g_itemsInsideOff = -1;
+constexpr int kTagOpenContainerTick = 0x4F43544B;  // "OCTK"
+constexpr uint64_t kGlueScanMs = 250;
+constexpr uint64_t kPendingGlueTtlMs = 15000;
+constexpr size_t kMaxPendingGlue = 256;
 
-bool IsGarbageInstance(void* self) {
-    if (!g_garbageContainerCls) return false;  // not resolved yet
-    return R::ClassOf(self) == g_garbageContainerCls;
+struct PendingGlue {
+    uint32_t containerEid = 0;
+    uint8_t  glued = 0;
+    uint64_t deadlineMs = 0;
+};
+
+std::unordered_map<uint32_t, uint32_t> g_hostGlued;            // childEid -> containerEid
+std::unordered_map<uint32_t, PendingGlue> g_clientPendingGlue; // childEid -> latest state
+uint64_t g_nextGlueTickMs = 0;
+
+void* OpenContainerClass() {
+    if (void* c = g_openContainerClsRef.Get()) return c;
+    void* c = ue_wrap::object_index::ClassByName(L"prop_openContainer_C");
+    if (c) {
+        g_openContainerClsRef.Set(c);
+        g_itemsInsideOff = R::FindPropertyOffset(c, L"itemsInside");
+    }
+    return c;
 }
 
-// The interceptor: a client and the garbage class returns true (cancel the blueprint body);
-// the host, or any other open-container subclass, returns false (run normally).
-bool OnOpenContainerReceiveTickPre(void* self, void* /*params*/) {
+bool IsOpenContainerInstance(void* self) {
+    if (!self) return false;
+    void* base = OpenContainerClass();
+    if (!base) return false;
+    void* cls = R::ClassOf(self);
+    return cls && R::IsDescendantOfAny(cls, &base, 1);
+}
+
+bool ShouldCancelOpenContainerTick(void* self) {
     auto* s = LoadSession();
     // Gated on running, not a bare role: the role is the config's, and the stop never resets it,
-    // so a bare role gate keeps cancelling in solo play after a client session ends. A
-    // function-body cancel self-restores once gated on running.
+    // so a bare role gate keeps cancelling in solo play after a client session ends.
     if (!s || !s->running() || s->role() != coop::net::Role::Client) return false;
-    if (!IsGarbageInstance(self)) return false;
-    // A throttled cancel log, so the path proves it fires the first few times while a 4 Hz tick
-    // (the class's own TickInterval is 0.25 s) over many garbage containers does not drown the
-    // log. The same throttle policy as the grab observer's per-tick logs.
+    if (!IsOpenContainerInstance(self)) return false;
     static std::atomic<uint64_t> sCount{0};
     const uint64_t n = sCount.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 3 || (n % 300) == 0) {
-        UE_LOGI("garbage_sync[ReceiveTick PRE]: cancelling BP body on client garbage container %p (call #%llu)",
-                self, static_cast<unsigned long long>(n));
+        UE_LOGI("garbage_sync[ReceiveTick PRE]: cancelling BP body on client open container %p (%ls, call #%llu)",
+                self, R::ClassNameOf(self).c_str(), static_cast<unsigned long long>(n));
     }
     return true;
+}
+
+// ProcessEvent interceptor for subclasses that inherit prop_openContainer_C::ReceiveTick directly.
+bool OnOpenContainerReceiveTickPre(void* self, void* /*params*/) {
+    return ShouldCancelOpenContainerTick(self);
+}
+
+// Script-gate callback catches EX_LocalFinalFunction super-calls (e.g. prop_bucket_C::ReceiveTick
+// calling prop_openContainer_C::ReceiveTick while keeping prop_bucket_C's water simulation alive).
+ue_wrap::script_gate::Verdict OnOpenContainerTickScriptPre(const ue_wrap::script_gate::Call& c) {
+    return ShouldCancelOpenContainerTick(c.object) ? ue_wrap::script_gate::Verdict::Cancel
+                                                   : ue_wrap::script_gate::Verdict::Run;
+}
+
+struct RawTArrayHeader {
+    void**  data;
+    int32_t num;
+    int32_t max;
+};
+
+void CollectHostGlued(std::unordered_map<uint32_t, uint32_t>& out) {
+    out.clear();
+    if (!OpenContainerClass() || g_itemsInsideOff < 0) return;
+    std::vector<coop::element::Registry::ActorIdPair> pairs;
+    coop::element::Registry::Get().SnapshotActorsByType(coop::element::ElementType::Prop, pairs);
+    for (const auto& pr : pairs) {
+        if (!pr.actor || !R::IsLiveByIndex(pr.actor, pr.internalIdx)) continue;
+        if (!IsOpenContainerInstance(pr.actor)) continue;
+        const auto* arr = reinterpret_cast<const RawTArrayHeader*>(
+            static_cast<const uint8_t*>(pr.actor) + g_itemsInsideOff);
+        if (!arr->data || arr->num <= 0 || arr->num > 256 || arr->num > arr->max) continue;
+        const uint32_t containerEid = static_cast<uint32_t>(pr.id);
+        for (int32_t i = 0; i < arr->num; ++i) {
+            void* const child = arr->data[i];
+            if (!child || !R::IsLive(child)) continue;
+            const auto childEid = coop::element::Registry::Get().EidForActor(child);
+            if (childEid == 0u || childEid == coop::element::kInvalidId ||
+                static_cast<uint32_t>(childEid) == containerEid) {
+                continue;
+            }
+            void* parent = nullptr;
+            if (!ue_wrap::engine::GetAttachParentActor(child, parent) || parent != pr.actor) continue;
+            out[static_cast<uint32_t>(childEid)] = containerEid;
+        }
+    }
+}
+
+void SendGlue(coop::net::Session* s, uint32_t containerEid, uint32_t childEid, uint8_t glued) {
+    coop::net::OpenContainerGluePayload p{containerEid, childEid, glued};
+    s->SendReliable(coop::net::ReliableKind::OpenContainerGlue, &p, sizeof(p));
+}
+
+bool TryApplyClientGlue(uint32_t containerEid, uint32_t childEid, uint8_t glued) {
+    void* const child = coop::element::LivePropActor(childEid);
+    if (glued == 0) {
+        if (!child) return true;
+        void* parent = nullptr;
+        if (ue_wrap::engine::GetAttachParentActor(child, parent) && parent != nullptr) {
+            ue_wrap::engine::DetachActorFromParent(child);
+        }
+        return true;
+    }
+    void* const container = coop::element::LivePropActor(containerEid);
+    if (!container || !child) return false;
+    if (coop::remote_prop::IsOwnedHere(child)) return false;
+    void* parent = nullptr;
+    if (ue_wrap::engine::GetAttachParentActor(child, parent) && parent == container) return true;
+    ue_wrap::engine::SetActorSimulatePhysics(child, false);
+    if (!ue_wrap::engine::AttachActorToActorKeepWorld(child, container, /*weld=*/true)) return false;
+    UE_LOGI("garbage_sync: client glued child eid=%u to open container eid=%u", childEid, containerEid);
+    return true;
+}
+
+void TickHostGlue(coop::net::Session* s) {
+    std::unordered_map<uint32_t, uint32_t> current;
+    CollectHostGlued(current);
+    for (const auto& [childEid, oldContainer] : g_hostGlued) {
+        const auto it = current.find(childEid);
+        if (it == current.end() || it->second != oldContainer) {
+            SendGlue(s, oldContainer, childEid, 0);
+        }
+    }
+    for (const auto& [childEid, newContainer] : current) {
+        const auto it = g_hostGlued.find(childEid);
+        if (it == g_hostGlued.end() || it->second != newContainer) {
+            SendGlue(s, newContainer, childEid, 1);
+            UE_LOGI("garbage_sync: host glued child eid=%u to open container eid=%u", childEid, newContainer);
+        }
+    }
+    g_hostGlued = std::move(current);
+}
+
+void TickClientPendingGlue(uint64_t nowMs) {
+    for (auto it = g_clientPendingGlue.begin(); it != g_clientPendingGlue.end();) {
+        if (TryApplyClientGlue(it->second.containerEid, it->first, it->second.glued) ||
+            nowMs >= it->second.deadlineMs) {
+            it = g_clientPendingGlue.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 // Host-authoritative spawner suppression. Three spawners whose output is in the trash and
@@ -253,7 +383,7 @@ void Install() {
     if (!garbageCls) return;
     // Settled from here, as a spawner row is above.
     g_installed.store(true, std::memory_order_release);
-    g_garbageContainerCls = garbageCls;
+    void* openCls = OpenContainerClass();
     const ue_wrap::facts::Resolved tickFn = ue_wrap::facts::ResolveOn(kRowReceiveTick, garbageCls);
     if (!tickFn) {
         UE_LOGW("garbage_sync: ReceiveTick not found on prop_garbageContainer_C or its supers -- "
@@ -263,18 +393,71 @@ void Install() {
     void* const declarer = R::OuterOf(tickFn.Fn());  // the class the dispatch climb stopped on
     if (declarer != garbageCls) {
         UE_LOGI("garbage_sync: ReceiveTick is declared on %ls -- one object for that family, so the "
-                "callback filters on the instance",
+                "callback filters on prop_openContainer_C descendants",
                 R::ToString(R::NameOf(declarer)).c_str());
     }
     const bool okTick = GT::RegisterInterceptor(tickFn, &OnOpenContainerReceiveTickPre);
-    if (!okTick) {
-        UE_LOGE("garbage_sync: RegisterInterceptor(ReceiveTick) failed (the interceptor table is "
-                "full) -- the container runs on a client");
+    const bool okGate = ue_wrap::script_gate::Watch(tickFn, kTagOpenContainerTick,
+                                                    &OnOpenContainerTickScriptPre, nullptr);
+    if (!okTick && !okGate) {
+        UE_LOGE("garbage_sync: failed to hook prop_openContainer_C::ReceiveTick (interceptor=%d gate=%d)",
+                okTick ? 1 : 0, okGate ? 1 : 0);
         return;
     }
-    UE_LOGI("garbage_sync: installed -- ReceiveTick PRE-interceptor (client-side, garbageContainer "
-            "UClass=%p, declared on %ls)",
-            g_garbageContainerCls, R::ToString(R::NameOf(declarer)).c_str());
+    UE_LOGI("garbage_sync: installed -- ReceiveTick PRE-interceptor=%d script_gate=%d "
+            "(client-side, openContainer UClass=%p, itemsInside@%d, declared on %ls)",
+            okTick ? 1 : 0, okGate ? 1 : 0, openCls, g_itemsInsideOff,
+            R::ToString(R::NameOf(declarer)).c_str());
 }
+
+void Tick() {
+    auto* s = LoadSession();
+    if (!s || !s->running()) return;
+    const uint64_t nowMs = coop::net::NowMs();
+    if (nowMs < g_nextGlueTickMs) return;
+    g_nextGlueTickMs = nowMs + kGlueScanMs;
+    if (s->role() == coop::net::Role::Host) TickHostGlue(s);
+    else if (s->role() == coop::net::Role::Client && !g_clientPendingGlue.empty()) TickClientPendingGlue(nowMs);
+}
+
+void QueueConnectBroadcastForSlot(int peerSlot) {
+    auto* s = LoadSession();
+    if (!s || !s->running() || s->role() != coop::net::Role::Host) return;
+    if (peerSlot < 1 || peerSlot >= coop::net::kMaxPeers) return;
+    CollectHostGlued(g_hostGlued);
+    size_t sent = 0;
+    for (const auto& [childEid, containerEid] : g_hostGlued) {
+        coop::net::OpenContainerGluePayload p{containerEid, childEid, 1};
+        if (s->SendReliableToSlot(peerSlot, coop::net::ReliableKind::OpenContainerGlue, &p, sizeof(p))) {
+            ++sent;
+        }
+    }
+    if (sent > 0) {
+        UE_LOGI("garbage_sync: connect replay -> slot %d sent %zu glued open-container child(ren)", peerSlot, sent);
+    }
+}
+
+void OnOpenContainerGlue(const coop::net::OpenContainerGluePayload& p) {
+    auto* s = LoadSession();
+    if (!s || !s->running() || s->role() != coop::net::Role::Client) return;
+    if (p.childEid == 0u || (p.glued != 0 && p.containerEid == 0u)) return;
+    if (TryApplyClientGlue(p.containerEid, p.childEid, p.glued)) {
+        g_clientPendingGlue.erase(p.childEid);
+        return;
+    }
+    if (g_clientPendingGlue.size() >= kMaxPendingGlue &&
+        g_clientPendingGlue.find(p.childEid) == g_clientPendingGlue.end()) {
+        return;
+    }
+    g_clientPendingGlue[p.childEid] = PendingGlue{p.containerEid, p.glued, coop::net::NowMs() + kPendingGlueTtlMs};
+}
+
+void OnDisconnect() {
+    g_hostGlued.clear();
+    g_clientPendingGlue.clear();
+    g_nextGlueTickMs = 0;
+}
+
+size_t HostGluedCount() { return g_hostGlued.size(); }
 
 }  // namespace coop::garbage_sync

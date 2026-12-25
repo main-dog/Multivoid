@@ -22,11 +22,13 @@
 #include "coop/config/config.h"           // ResolveFlag
 #include "coop/dev/pile_defer_drill.h"     // [dev] the pile deferral drill's give-up count
 #include "ue_wrap/engine/engine.h"
+#include "ue_wrap/engine/engine_attach.h"
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/actors/prop.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/types.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -411,12 +413,39 @@ void SupersedePosCorrection(coop::element::ElementId eid, const char* by) {
     g_pendingPosCorrection.erase(it);
 }
 
+int AttachDepth_(void* actor) {
+    int depth = 0;
+    void* cur = actor;
+    while (cur && depth < 8) {
+        void* parent = nullptr;
+        if (!ue_wrap::engine::GetAttachParentActor(cur, parent) || !parent || parent == cur) break;
+        ++depth;
+        cur = parent;
+    }
+    return depth;
+}
+
 void ApplyPendingPosCorrections() {
     if (g_pendingPosCorrection.empty()) return;  // game-thread only (the event_feed drain / the sweep), by contract
     // The local player, resolved once for the settled-skip below. A cold path.
     void* localPlayer = coop::players::Registry::Get().Local();
-    for (auto it = g_pendingPosCorrection.begin(); it != g_pendingPosCorrection.end(); ) {
-        const uint32_t eid = it->first;
+    // Apply parents (depth 0) before attached children so glued open-container props do not snap
+    // relative to a stale parent transform (~1 m double-offset on join).
+    std::vector<std::pair<uint32_t, int>> order;
+    order.reserve(g_pendingPosCorrection.size());
+    for (const auto& [eid, c] : g_pendingPosCorrection) {
+        (void)c;
+        coop::element::Element* el = coop::element::Registry::Get().Get(eid);
+        void* actor = el ? el->GetActor() : nullptr;
+        const bool live = actor && el && R::IsLiveByIndex(actor, el->GetInternalIdx());
+        order.emplace_back(eid, live ? AttachDepth_(actor) : 0);
+    }
+    std::sort(order.begin(), order.end(),
+              [](const auto& a, const auto& b) { return a.second < b.second; });
+    for (const auto& [eid, depth] : order) {
+        (void)depth;
+        auto it = g_pendingPosCorrection.find(eid);
+        if (it == g_pendingPosCorrection.end()) continue;
         PendingPosCorrection& c = it->second;
         coop::element::Element* el = coop::element::Registry::Get().Get(eid);
         void* actor = el ? el->GetActor() : nullptr;
@@ -434,8 +463,22 @@ void ApplyPendingPosCorrections() {
                 it = g_pendingPosCorrection.erase(it);
                 continue;
             }
-            ++it;
             continue;
+        }
+        // If this prop is attached to a parent whose own correction is still pending, wait for the
+        // parent to snap first rather than double-offsetting the child.
+        void* parent = nullptr;
+        if (ue_wrap::engine::GetAttachParentActor(actor, parent) && parent) {
+            const auto parentEid = coop::element::Registry::Get().EidForActor(parent);
+            if (parentEid != 0u && parentEid != coop::element::kInvalidId &&
+                g_pendingPosCorrection.count(static_cast<uint32_t>(parentEid)) > 0) {
+                if (++c.unresolvedPasses >= kMaxPosCorrectionPasses) {
+                    UE_LOGW("[PILE-B3] CLIENT dropping pos-correction eid=%u -- attach parent eid=%u stayed pending",
+                            eid, static_cast<unsigned>(parentEid));
+                    g_pendingPosCorrection.erase(it);
+                }
+                continue;
+            }
         }
         // A drive end newer than the context this correction was read under landed here after the arm:
         // the end's pose is the newer one, so this is dropped, ahead of the held/driven deferral below.
@@ -443,7 +486,7 @@ void ApplyPendingPosCorrections() {
             UE_LOGI("[PILE-B3] CLIENT pos-correction eid=%u gen=%u open=%u superseded -- a drive end newer than "
                     "it landed after the arm; not applied",
                     eid, static_cast<unsigned>(c.driveGen), static_cast<unsigned>(c.driveOpen));
-            it = g_pendingPosCorrection.erase(it);
+            g_pendingPosCorrection.erase(it);
             continue;
         }
         // Settled re-validation: the actor is live, but a grab or convert may have landed between
@@ -459,10 +502,9 @@ void ApplyPendingPosCorrections() {
                         "passes (a grab/convert owns its position now); accepting the divergence over fighting "
                         "the carry (snapping a carried clump would fling it to a ghost pos)",
                         eid, c.unresolvedPasses);
-                it = g_pendingPosCorrection.erase(it);
+                g_pendingPosCorrection.erase(it);
                 continue;
             }
-            ++it;
             continue;
         }
         const ue_wrap::FVector  loc{c.x, c.y, c.z};
@@ -484,7 +526,7 @@ void ApplyPendingPosCorrections() {
         if (!ue_wrap::engine::TryGetActorLocation(actor, got)) {
             UE_LOGW("[PILE-B3] CLIENT pos-correction APPLIED eid=%u host=(%.1f,%.1f,%.1f) -- the location "
                     "read-back failed, so the drift is unknown", static_cast<unsigned>(eid), c.x, c.y, c.z);
-            it = g_pendingPosCorrection.erase(it);
+            g_pendingPosCorrection.erase(it);
             continue;
         }
         const float dx = got.X - c.x, dy = got.Y - c.y, dz = got.Z - c.z;
@@ -493,7 +535,7 @@ void ApplyPendingPosCorrections() {
                 "drift~0 confirms the snap took -- no interaction needed)",
                 static_cast<unsigned>(eid), got.X, got.Y, got.Z, c.x, c.y, c.z,
                 std::sqrt(dx * dx + dy * dy + dz * dz));
-        it = g_pendingPosCorrection.erase(it);
+        g_pendingPosCorrection.erase(it);
     }
 }
 

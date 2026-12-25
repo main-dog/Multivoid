@@ -25,11 +25,17 @@ namespace coop::element {
 // goes in the log beside the wire token. THE RULE is recursive, total and structural:
 //
 //   portable(a) = a is a CHILD ACTOR -> portable(parent(a)) + "/" + <component name>
+//                 locker_C family    -> "p:" + <class> + ":" + rounded(loc)  // static; 0.10 re-keys client twins
 //                 Key(a) != None     -> "k:" + <Key>              // tried FIRST; save-persisted
 //                 RF_WasLoaded(a)    -> "n:" + <UObject name>     // baked into the cooked level
+//                 swingdoor_C family -> "p:" + <class> + ":" + rounded(loc)  // baked maze doors (ignoreSave)
 //                 otherwise          -> ""                        // NO identity; never a guess
 //
 // The key wins the name because a level-placed anchor is replaced by its save-loaded twin mid-load.
+// On 0.10.0_2, locker_C save-loaded replacements on clients carry different random Keys from the
+// host's level-placed instances while staying at identical static locations, and backrooms
+// swingdoor_C doorframes are spawned with ignoreSave=true from baked_doorlocations (no Key, no
+// RF_WasLoaded), so both static families anchor on their 1 cm quantized world position.
 //
 // Uniqueness is STRUCTURAL rather than measured: UE requires component names to be unique within an
 // actor, so two children of one parent differ by component and two children of different parents

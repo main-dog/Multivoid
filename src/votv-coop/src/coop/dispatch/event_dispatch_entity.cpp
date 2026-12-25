@@ -8,6 +8,7 @@
 
 #include "coop/element/player.h"
 #include "coop/element/registry.h"
+#include "coop/interactables/garbage_sync.h"
 
 #include "coop/player/item_activate.h"
 #include "coop/session/join_progress.h"
@@ -49,6 +50,17 @@ bool HandleEntityEvent(net::Session& session,
                        const net::Session::ReliableMessage& msg,
                        void* localPlayer) {
     switch (msg.kind) {
+    case net::ReliableKind::OpenContainerGlue: {
+        if (msg.senderPeerSlot != 0 || msg.payloadLen < sizeof(net::OpenContainerGluePayload)) {
+            UE_LOGW("event_feed: OpenContainerGlue dropped (slot=%d len=%zu)",
+                    msg.senderPeerSlot, static_cast<size_t>(msg.payloadLen));
+            break;
+        }
+        net::OpenContainerGluePayload p{};
+        std::memcpy(&p, msg.payload, sizeof(p));
+        coop::garbage_sync::OnOpenContainerGlue(p);
+        break;
+    }
     case net::ReliableKind::PropStickState: {
         // A peer stuck a wall-attach component's prop (the camera) to a surface, or it came unstuck.
         // Symmetric prop state, relayed by the host; prop_stick_sync replays the component's own

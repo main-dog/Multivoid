@@ -4,11 +4,15 @@
 #include "coop/element/portable_identity.h"
 
 #include "ue_wrap/actors/prop.h"        // GetInteractableKeyString (the generic Key read)
+#include "ue_wrap/core/cached_obj_ref.h"
 #include "ue_wrap/core/log.h"
+#include "ue_wrap/core/object_index.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/sdk_profile.h"   // UObject_ObjectFlags
-#include "ue_wrap/engine/engine.h"      // IsChildActor / ParentActorOf
+#include "ue_wrap/engine/engine.h"      // IsChildActor / ParentActorOf / TryGetActorLocation
 
+#include <cmath>
+#include <cstdio>
 #include <mutex>
 #include <set>
 
@@ -38,6 +42,42 @@ bool WasLoaded(void* obj) {
             kRfWasLoaded) != 0;
 }
 
+bool IsAnchorClassOrChild(void* cur, ue_wrap::CachedObjRef& cache, const wchar_t* baseName) {
+    if (!cur) return false;
+    void* base = cache.Get();
+    if (!base) {
+        base = ue_wrap::object_index::ClassByName(baseName);
+        if (base) cache.Set(base);
+    }
+    if (!base) return false;
+    void* cls = R::ClassOf(cur);
+    return cls && R::IsDescendantOfAny(cls, &base, 1);
+}
+
+bool IsLockerAnchor(void* cur) {
+    static ue_wrap::CachedObjRef s_lockerCls;
+    return IsAnchorClassOrChild(cur, s_lockerCls, L"locker_C");
+}
+
+bool IsSwingdoorAnchor(void* cur) {
+    static ue_wrap::CachedObjRef s_swingdoorCls;
+    return IsAnchorClassOrChild(cur, s_swingdoorCls, L"swingdoor_C");
+}
+
+// Static world-anchored identity quantized to 1 cm for classes whose Key diverges cross-peer
+// (locker_C save twins on 0.10.0_2) or is absent (baked ignoreSave swingdoor_C doorframes).
+std::wstring PositionAnchor(void* cur, const std::wstring& cls) {
+    ue_wrap::FVector loc{};
+    if (!ue_wrap::engine::TryGetActorLocation(cur, loc)) return std::wstring();
+    wchar_t buf[160];
+    std::swprintf(buf, sizeof(buf) / sizeof(buf[0]), L"p:%ls:%lld,%lld,%lld",
+                  cls.c_str(),
+                  static_cast<long long>(std::llround(loc.X)),
+                  static_cast<long long>(std::llround(loc.Y)),
+                  static_cast<long long>(std::llround(loc.Z)));
+    return std::wstring(buf);
+}
+
 }  // namespace
 
 std::wstring PortableIdentity(void* actor) {
@@ -51,6 +91,13 @@ std::wstring PortableIdentity(void* actor) {
     for (int depth = 0; depth < kMaxChainDepth; ++depth) {
         if (!ue_wrap::engine::IsChildActor(cur)) {
             // The anchor.
+            // Static locker_C family first: on 0.10.0_2, client save-loaded replacements carry a
+            // different random Key from the host's level-placed instances while staying at the exact
+            // same world location (0.00 cm).
+            if (IsLockerAnchor(cur)) {
+                const std::wstring anchor = PositionAnchor(cur, R::ClassNameOf(cur));
+                if (!anchor.empty()) return anchor + suffix;
+            }
             // ORDER: the KEY first, then the name. That is not a preference. A level-placed anchor
             // is DESTROYED during the world load and replaced by its save-loaded twin, so the same
             // physical object is indexed first under a loaded name (flags 0x00280008) and seconds
@@ -68,6 +115,12 @@ std::wstring PortableIdentity(void* actor) {
             } else if (WasLoaded(cur)) {
                 anchor = L"n:" + R::ToString(R::NameOf(cur));
             } else {
+                // Baked backrooms swingdoor_C doorframes are spawned with ignoreSave=true from
+                // baked_doorlocations at identical static world positions on every peer.
+                if (IsSwingdoorAnchor(cur)) {
+                    const std::wstring posAnchor = PositionAnchor(cur, R::ClassNameOf(cur));
+                    if (!posAnchor.empty()) return posAnchor + suffix;
+                }
                 // NO IDENTITY -- and say so loudly ONCE per class rather than returning a guess.
                 // Two different things land here and the log must not hide either: an actor whose
                 // Key really is None, and an actor of a class `ue_wrap::prop::GetInteractableKey`
@@ -159,6 +212,13 @@ bool RunSelfTest() {
         wchar_t b[24]; swprintf(b, 24, L"%016llx", 0x0123456789abcdefULL); return std::wstring(b); }();
     CHECK(tok.size() == 19, "wire token is 19 characters");
     CHECK(tok == L"mv_0123456789abcdef", "wire token format is mv_ + 16 lowercase hex");
+
+    // 6. Position-anchored static identities (locker_C and baked swingdoor_C).
+    CHECK(IdentityHash(L"p:locker_C:-1565,1905,5750") != IdentityHash(L"p:locker_C:-1500,1905,5750"),
+          "locker position anchor distinguishes locations");
+    CHECK(IdentityHash(L"p:swingdoor_C:-509649,-508823,-150/door") ==
+          IdentityHash(L"p:swingdoor_C:-509649,-508823,-150/door"),
+          "swingdoor position anchor is deterministic");
 
     if (failed == 0) UE_LOGI("portable_identity selftest: ALL PASS (%d checks)", checks);
     else             UE_LOGE("portable_identity selftest: %d of %d checks FAILED", failed, checks);

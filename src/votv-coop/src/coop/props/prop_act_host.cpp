@@ -45,8 +45,8 @@ using coop::net::ReliableKind;
 
 // Past this many queued requests a sender is refused with QueueFull. Past it for a sender whose world is not ready
 // the request is only counted: nothing is sent to a link that cannot take it.
-constexpr size_t kCap = 2;
-constexpr coop::net::IntentBudget kBudget{4.0f, 2.0f};
+constexpr size_t kCap = 16;
+constexpr coop::net::IntentBudget kBudget{16.0f, 8.0f};
 // The reach a take or use is allowed beyond the target's bounds and the pose-staleness ball. A lenient bound on the
 // sender's last-synced place, not its exact range: the shape of MTA's server cutoff (CGame.cpp:3113).
 constexpr float kActReachUU = 200.0f;

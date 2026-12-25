@@ -50,6 +50,9 @@ void Sweep(ReplayFn replay, uint64_t nowMs);
 // The join snapshot's bracket, from the client-side SnapshotBegin / SnapshotComplete dispatch.
 void NoteJoinBracket(bool open, uint64_t nowMs);
 
+// True while the client's join snapshot bracket is open.
+bool InJoinBracket();
+
 size_t Size();
 
 void Reset();

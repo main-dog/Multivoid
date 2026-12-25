@@ -46,8 +46,8 @@ using coop::net::ReliableKind;
 
 // Past this many queued requests a sender is refused with QueueFull. Past it for a sender whose world is not ready the
 // request is only counted: nothing is sent to a link that cannot take it.
-constexpr size_t kCap = 2;
-constexpr coop::net::IntentBudget kBudget{4.0f, 2.0f};
+constexpr size_t kCap = 16;
+constexpr coop::net::IntentBudget kBudget{16.0f, 8.0f};
 constexpr uint64_t kSecondMs = 1000;
 constexpr uint64_t kOwedErrorEveryMs = 60000;
 constexpr std::chrono::seconds kAssemblyTtl{10};
