@@ -143,6 +143,18 @@ void NoteAuthoredBirth(void* actor) {
 void ExpectBirthSlice(void* actor, uint8_t authorSlot) {
     if (!IsHost() || !ci::IsContainer(actor)) return;
     Push(g_awaited, actor, authorSlot);
+    // A thrown container copy built by FinishDeferredSpawn can auto-stock default loot (e.g.
+    // prop_container_fishman_C). Clear it immediately so it is never merged into the thrower's
+    // incoming birth slice; items placed by the host AFTER this call remain preserved.
+    void* inv = ci::InventoryOf(actor);
+    if (!inv || !ci::IsWorldInventory(inv)) return;
+    std::vector<ue_wrap::inventory_item::Item> stocked;
+    if (ci::ReadContents(inv, stocked, cw::kMaxRecords) && !stocked.empty()) {
+        const ci::WriteResult wr = ci::WriteContents(inv, {});
+        UE_LOGI("container_birth: cleared %zu auto-stocked default item(s) on awaited container %p "
+                "for slot %u (write=%d)",
+                stocked.size(), actor, static_cast<unsigned>(authorSlot), static_cast<int>(wr));
+    }
 }
 
 void NoteHostBirth(void* actor) {

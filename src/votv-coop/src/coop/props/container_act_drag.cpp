@@ -157,15 +157,26 @@ void ReplayDrag(const Pending& p) {
         NotReplayed(p, "the inventory is gone");
         return;
     }
-    void* const source = p.source.Get();
+    void* source = p.source.Get();
     cv::WidgetEntry held;
-    if (!source || !cv::ReadWidget(source, held) || held.owner != cv::PlayerComponent()) {
-        NotReplayed(p, "the item left the bag");
-        return;
-    }
-    if (internal::PutHandHash(held.item) != p.hash || held.item.amount != p.entry.amount) {
-        NotReplayed(p, "the item changed");
-        return;
+    const bool sourceValid = source && cv::ReadWidget(source, held) &&
+                             held.owner == cv::PlayerComponent() &&
+                             internal::PutHandHash(held.item) == p.hash &&
+                             held.item.amount == p.entry.amount;
+    if (!sourceValid) {
+        // The inventory screen list may shift or rebuild while waiting for the host grant.
+        void* const relocated = cv::FindPlayerWidget(p.entry);
+        if (!relocated || !cv::ReadWidget(relocated, held) || held.owner != cv::PlayerComponent()) {
+            NotReplayed(p, !source ? "the item left the bag" : "the item changed");
+            return;
+        }
+        if (internal::PutHandHash(held.item) != p.hash || held.item.amount != p.entry.amount) {
+            NotReplayed(p, "the item changed");
+            return;
+        }
+        source = relocated;
+        UE_LOGI("container_act: put id=%u eid=%u re-located shifted bag widget %p",
+                static_cast<unsigned>(p.id), static_cast<unsigned>(p.eid), source);
     }
     bool ran = false;
     {

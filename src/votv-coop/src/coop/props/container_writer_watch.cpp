@@ -49,10 +49,10 @@ bool g_verbsRegistered = false;
 bool g_verbEntered = false;   // the watch has fired at least once on this peer
 bool g_droneSackCancelSaid = false;
 
-// The extraction latch: set at dropItems' entry and cleared at its exit, so it is live exactly while the screen spawns
-// the items it drops; prop_drop_intent consumes it at such an item's FinishSpawn enqueue. Atomic exchange, so the
-// consume is one-shot.
-std::atomic<bool> g_extractInFlight{false};
+// The extraction latch: depth counter incremented at dropItems' entry and decremented at its exit,
+// so multi-item drops and hand-view actors spawning mid-drop cannot consume the latch early and lose
+// the real extracted world actor (#768).
+std::atomic<int> g_extractDepth{0};
 
 bool IsHost() {
     auto* s = g_session.load(std::memory_order_acquire);
@@ -128,11 +128,14 @@ sg::Verdict OnVerbEntry(const sg::Call& br) {
 }
 
 sg::Verdict OnDropPre(const sg::Call&) {
-    g_extractInFlight.store(true, std::memory_order_relaxed);
+    g_extractDepth.fetch_add(1, std::memory_order_relaxed);
     return sg::Verdict::Run;
 }
 
-void OnDropPost(const sg::Call&) { g_extractInFlight.store(false, std::memory_order_relaxed); }
+void OnDropPost(const sg::Call&) {
+    int prev = g_extractDepth.load(std::memory_order_relaxed);
+    while (prev > 0 && !g_extractDepth.compare_exchange_weak(prev, prev - 1, std::memory_order_relaxed)) {}
+}
 
 }  // namespace
 
@@ -160,9 +163,10 @@ void Tick() {
 void OnDisconnect() {
     g_verbEntered = false;
     g_droneSackCancelSaid = false;
+    g_extractDepth.store(0, std::memory_order_relaxed);
 }
 
-bool ExtractInFlight() { return g_extractInFlight.exchange(false, std::memory_order_relaxed); }
+bool ExtractInFlight() { return g_extractDepth.load(std::memory_order_relaxed) > 0; }
 
 
 }  // namespace coop::props::container_writer_watch

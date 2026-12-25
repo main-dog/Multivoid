@@ -50,8 +50,15 @@ bool DriveMirror(void* drone, const FVector& loc, const FRotator& rot);
 // level. Game thread.
 void SuppressTick(void* drone);
 
+// Atomic freeze for a client mirror: disables BOTH actor tick and root physics simulation.
+// Rolls back tick if physics disable fails and returns true only when both calls took. Game thread.
+bool FreezeMirror(void* drone);
+
 // Restore the drone's ReceiveTick (on disconnect, so single-player flight works again). Game thread.
 void RestoreTick(void* drone);
+
+// Restore both actor tick and root physics simulation on disconnect. Game thread.
+void UnfreezeMirror(void* drone);
 
 // ---- FX mirroring ----------------------------------------------------------------------------
 // The CLIENT suppresses the drone's ReceiveTick, which also kills the tick-driven FX: the

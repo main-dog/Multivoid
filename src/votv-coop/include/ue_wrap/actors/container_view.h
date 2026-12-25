@@ -68,6 +68,10 @@ bool ReadWidget(void* widget, WidgetEntry& out);
 // amount, wherever it lies), or one of the mass selection's; null when there is none. `CopyOf` with no component to exclude.
 void* SourceOf(const ue_wrap::inventory_item::Item& item);
 
+// Locate a live bag widget owned by PlayerComponent() matching `item` (checking currentlyDragging, massSelect,
+// and live uicomp_FLI_item_C instances) when a widget list shifted during an async host round-trip.
+void* FindPlayerWidget(const ue_wrap::inventory_item::Item& item);
+
 // Take the copy back out of the bag: the widget's own removeItem (which blanks its entry in its owner and removes
 // the widget) and, when the screen is dragging it, the screen's dropDragged. False when removeItem does not resolve.
 bool Discard(void* copy);

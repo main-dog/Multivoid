@@ -4,8 +4,11 @@
 
 #include "coop/config/config.h"
 #include "coop/config/config_registry.h"
+#include "coop/net/net_clock.h"
 #include "coop/net/session.h"
 #include "coop/player/players_registry.h"
+#include "coop/element/registry.h"
+#include "coop/props/container_break_dedup.h"
 #include "coop/props/prop_syncer.h"
 #include "coop/props/prop_throw.h"
 #include "coop/props/remote_prop.h"
@@ -66,6 +69,7 @@ unsigned long long                g_hostCancelled = 0;   // HOST: impactDamage c
 unsigned long long                g_plantCancelled = 0;   // the cancelled calls, either verb, whose owner was a plant
 ue_wrap::ObjKeyedCache<bool, 24>  g_said[kRows];   // the owner classes whose first cancelled call has been said
 ue_wrap::ObjKeyedCache<bool, 24>  g_heldSaid[kRows];
+ContainerBreakDedup               g_breakDedup;
 
 R::ParamOffset g_damageOff[kRows] = {R::ParamOffset{L"damage"}, R::ParamOffset{L"damage"}, R::ParamOffset{L"damage"}};
 R::ParamOffset g_impactOff{L"impact"};
@@ -156,6 +160,10 @@ sg::Verdict HoldLethal(Row row, const sg::Call& c, void* owner) {
                 row == kImpact ? "held for it" : "dropped", R::ClassNameOf(owner).c_str());
     }
     if (row == kImpact) {
+        const auto eid = coop::element::Registry::Get().EidForActor(owner);
+        if (!g_breakDedup.Allow(static_cast<uint32_t>(eid), coop::net::NowMs())) {
+            return sg::Verdict::Cancel;
+        }
         coop::prop_throw::DeferredBreak b;
         CaptureBreak(c, b);
         coop::prop_throw::HoldBreak(owner, b);
@@ -303,6 +311,7 @@ void OnDisconnect() {
     g_hostCancelled = 0;
     g_replayed = 0;
     g_plantCancelled = 0;
+    g_breakDedup.Clear();
     for (int i = 0; i < kRows; ++i) {
         g_cancelled[i] = 0;
         g_held[i] = 0;

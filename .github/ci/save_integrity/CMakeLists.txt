@@ -36,6 +36,15 @@ target_compile_options(send_rate_test PRIVATE /utf-8 /EHsc)
 target_compile_definitions(send_rate_test PRIVATE NOMINMAX)
 target_include_directories(send_rate_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/stubs" "${mod}/include")
 add_test(NAME send-rate COMMAND send_rate_test)
+add_executable(b02_test b02_test.cpp
+    "${mod}/src/coop/props/container_park.cpp")
+target_compile_features(b02_test PRIVATE cxx_std_20)
+target_compile_options(b02_test PRIVATE /utf-8 /EHsc)
+target_compile_definitions(b02_test PRIVATE NOMINMAX)
+target_include_directories(b02_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/stubs" "${mod}/include")
+foreach(name b024-park-2x257 b025-break-extract b026-drone-policy)
+    add_test(NAME ${name} COMMAND b02_test ${name})
+endforeach()
 foreach(test backup partial named-slot profile locked-primary locked-backup collision recovery reuse
              join-main join-caves join-cross-map join-travel join-invalid join-at-host
              travel-refusal travel-clip travel-change

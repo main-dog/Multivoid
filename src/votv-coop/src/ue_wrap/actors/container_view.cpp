@@ -170,6 +170,33 @@ bool ReadWidget(void* widget, WidgetEntry& out) {
 
 void* SourceOf(const II::Item& item) { return CopyOf(item, nullptr); }
 
+void* FindPlayerWidget(const II::Item& item) {
+    if (II::IsEmpty(item)) return nullptr;
+    void* const playerComp = PlayerComponent();
+    if (!playerComp) return nullptr;
+    auto matchesBag = [&](void* w) -> bool {
+        if (!w || !R::IsLive(w) || !ResolveItemFields(w)) return false;
+        if (PointerAt(w, g.itemOwner) != playerComp) return false;
+        II::Item held;
+        return II::Read(static_cast<const uint8_t*>(w) + g.itemData, held) && SameItem(held, item);
+    };
+    if (void* const screen = ResolvedScreen()) {
+        if (void* const dragged = PointerAt(screen, g.dragging); matchesBag(dragged)) return dragged;
+        if (g.massSelect >= 0) {
+            const save_record::Arr selected = save_record::ReadArr(screen, g.massSelect);
+            for (int32_t i = 0; selected.data && i < selected.num; ++i) {
+                void* const w = PointerAt(selected.data, i * static_cast<int32_t>(sizeof(void*)));
+                if (matchesBag(w)) return w;
+            }
+        }
+    }
+    for (void* w : R::FindObjectsByClass(L"uicomp_FLI_item_C")) {
+        if (!w || R::NameStartsWith(R::NameOf(w), L"Default__")) continue;
+        if (matchesBag(w)) return w;
+    }
+    return nullptr;
+}
+
 void* CopyOf(const II::Item& taken, void* from) {
     void* const screen = ResolvedScreen();
     if (!screen || II::IsEmpty(taken)) return nullptr;

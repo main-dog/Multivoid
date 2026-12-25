@@ -52,6 +52,8 @@ uint8_t g_activeMask     = 0;
 int32_t g_lightAlarmOff = -1;       // Adrone_C::light_alarm (UPointLightComponent*) -- arrival signal light
 void*   g_setFloatParamFn = nullptr;// UFXSystemComponent::SetFloatParameter(FName, float) -- dust intensity
 void*   g_setVisFn        = nullptr;// USceneComponent::SetVisibility(bool, bool) -- the signal light
+int32_t g_visibleByteOff  = -1;     // USceneComponent::bVisible bitfield byte
+uint8_t g_visibleMask     = 0;      // USceneComponent::bVisible bitfield mask
 void*   g_getCompLocFn    = nullptr;// USceneComponent::K2_GetComponentLocation() -- host dust-anchor read
 void*   g_setWorldLocFn   = nullptr;// USceneComponent::K2_SetWorldLocation(...) -- mirror dust-anchor pin
 R::FName g_dustFName{0, 0};         // the 'dust' particle intensity param name (lazy; needs Kismet up)
@@ -98,6 +100,7 @@ bool EnsureFxResolved() {
         g_setFloatParamFn = R::FindFunction(fxCls, L"SetFloatParameter");
     if (void* scCls = R::FindClass(profile::name::SceneComponentClass)) {
         g_setVisFn      = R::FindFunction(scCls, profile::name::SetVisibilityFn);
+        R::FindBoolProperty(scCls, L"bVisible", g_visibleByteOff, g_visibleMask);
         g_getCompLocFn  = R::FindFunction(scCls, L"K2_GetComponentLocation");
         g_setWorldLocFn = R::FindFunction(scCls, L"K2_SetWorldLocation");
     }
@@ -170,7 +173,22 @@ bool EnsureResolved() {
 
 void* Find() {
     if (!EnsureResolved()) return nullptr;
-    return world_singleton::Find(L"drone_C");   // the delivery drone, one of it
+    void* drone = world_singleton::Find(L"drone_C");   // the delivery drone, one of it
+    if (drone && R::ClassOf(drone) != g_cls) {
+        // World reload or restart replaced drone_C UClass: re-resolve offsets for the reborn class.
+        g_cls = nullptr;
+        g_activeOff = -1;
+        g_leaveAfter5minOff = -1;
+        g_resolved.store(false, std::memory_order_release);
+        g_fxResolved = false;
+        g_fxTried = false;
+        g_canTakeOffOff = g_dustOff = g_audioAlarmOff = g_lightAlarmOff = -1;
+        g_hasSackOff = g_sackOff = -1;
+        g_visibleByteOff = -1;
+        g_visibleMask = 0;
+        if (!EnsureResolved()) return nullptr;
+    }
+    return drone;
 }
 
 bool IsActive(void* drone) {
@@ -208,8 +226,23 @@ void SuppressTick(void* drone) {
     E::SetActorTickEnabled(drone, false);  // stop the flight integrator -- the client drone is a mirror
 }
 
+bool FreezeMirror(void* drone) {
+    if (!drone || !E::SetActorTickEnabled(drone, false)) return false;
+    if (!E::SetActorSimulatePhysics(drone, false)) {
+        E::SetActorTickEnabled(drone, true);
+        return false;
+    }
+    return true;
+}
+
 void RestoreTick(void* drone) {
     if (!drone) return;
+    E::SetActorTickEnabled(drone, true);
+}
+
+void UnfreezeMirror(void* drone) {
+    if (!drone) return;
+    E::SetActorSimulatePhysics(drone, true);
     E::SetActorTickEnabled(drone, true);
 }
 
@@ -313,16 +346,25 @@ void WriteGateFields(void* drone, bool canTakeOff, bool hasSack) {
         *reinterpret_cast<bool*>(reinterpret_cast<char*>(drone) + g_canTakeOffOff) = canTakeOff;
     if (g_hasSackOff >= 0) {
         bool& field = *reinterpret_cast<bool*>(reinterpret_cast<char*>(drone) + g_hasSackOff);
-        const bool changed = field != hasSack;
         field = hasSack;
         // dropSack and putSackOn show and hide the sack on the body; the mirror never runs them.
-        if (changed && g_setVisFn) {
+        // Check actual bVisible rather than gating only on `field != hasSack` so a failed or
+        // overridden SetVisibility retries until it takes (#160).
+        if (g_setVisFn) {
             if (void* sack = ReadComp(drone, g_sackOff)) {
-                ParamFrame f(g_setVisFn);
-                if (f.valid()) {
-                    f.Set<bool>(L"bNewVisibility", hasSack);
-                    f.Set<bool>(L"bPropagateToChildren", false);
-                    Call(sack, f);
+                bool actualKnown = false;
+                bool actualVis = false;
+                if (g_visibleByteOff >= 0 && g_visibleMask != 0) {
+                    actualKnown = true;
+                    actualVis = (*(static_cast<const uint8_t*>(sack) + g_visibleByteOff) & g_visibleMask) != 0;
+                }
+                if (!actualKnown || actualVis != hasSack) {
+                    ParamFrame f(g_setVisFn);
+                    if (f.valid()) {
+                        f.Set<bool>(L"bNewVisibility", hasSack);
+                        f.Set<bool>(L"bPropagateToChildren", false);
+                        Call(sack, f);
+                    }
                 }
             }
         }

@@ -12,6 +12,7 @@
 
 #include "coop/element/lerp_window.h"
 #include "coop/interactables/drone_cargo_sync.h"
+#include "coop/interactables/drone_mirror_policy.h"
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
 
@@ -40,13 +41,14 @@ constexpr uint64_t kSendIntervalMs = 50;   // ~20 Hz at most, while the drone mo
 // go: a glide streams until it is this close to where it rests, and a parked drone sends nothing.
 constexpr float    kMoveEpsCm  = 1.0f;
 constexpr float    kTurnEpsDeg = 0.5f;
-constexpr int      kInterpWindowMs = 75;   // matches the NPC/ATV pose interp window
 
 std::atomic<coop::net::Session*> g_session{nullptr};
 
 // The single drone mirror's receiver-side interp state (game thread only).
 struct DroneMirror {
     coop::LerpWindow window;
+    int      interpWindowMs = kDefaultInterpWindowMs;
+    uint64_t lastPacketMs   = 0;
     FVector curPos{}, tgtPos{}, errPos{};
     float   curPitch = 0.f, tgtPitch = 0.f, errPitch = 0.f;
     float   curYaw   = 0.f, tgtYaw   = 0.f, errYaw   = 0.f;
@@ -134,7 +136,18 @@ void AdvanceInterp(DroneMirror& e) {
 }
 
 void SetTarget(DroneMirror& e, const coop::net::DroneStatePayload& p, bool snap) {
-    if (!e.hasPose || snap) {
+    const uint64_t nowMs = NowMs();
+    if (e.lastPacketMs != 0 && nowMs > e.lastPacketMs) {
+        e.interpWindowMs = AdaptInterpWindowMs(e.interpWindowMs, nowMs - e.lastPacketMs);
+    }
+    e.lastPacketMs = nowMs;
+
+    const float dx = p.x - e.curPos.X, dy = p.y - e.curPos.Y, dz = p.z - e.curPos.Z;
+    const float posDistSq = dx * dx + dy * dy + dz * dz;
+    const float rotMax = std::fmax(std::fmax(std::fabs(ue_wrap::NormalizeAxis(p.pitch - e.curPitch)),
+                                             std::fabs(ue_wrap::NormalizeAxis(p.yaw - e.curYaw))),
+                                   std::fabs(ue_wrap::NormalizeAxis(p.roll - e.curRoll)));
+    if (!e.hasPose || snap || ShouldSnapHover(posDistSq, rotMax, kMoveEpsCm, kTurnEpsDeg)) {
         e.curPos = { p.x, p.y, p.z }; e.tgtPos = e.curPos; e.errPos = {};
         e.curPitch = e.tgtPitch = p.pitch; e.errPitch = 0.f;
         e.curYaw   = e.tgtYaw   = p.yaw;   e.errYaw   = 0.f;
@@ -149,7 +162,7 @@ void SetTarget(DroneMirror& e, const coop::net::DroneStatePayload& p, bool snap)
     e.tgtPitch = p.pitch; e.errPitch = ue_wrap::NormalizeAxis(p.pitch - e.curPitch);
     e.tgtYaw   = p.yaw;   e.errYaw   = ue_wrap::NormalizeAxis(p.yaw   - e.curYaw);
     e.tgtRoll  = p.roll;  e.errRoll  = ue_wrap::NormalizeAxis(p.roll  - e.curRoll);
-    e.window.Open(NowMs(), kInterpWindowMs);
+    e.window.Open(nowMs, e.interpWindowMs);
     e.dirty = true;
 }
 
@@ -175,13 +188,13 @@ namespace {
 
 void EnsureClientSuppressed(void* drone) {
     if (!drone || g_m.suppressedDrone.Is(drone)) return;
+    if (!D::FreezeMirror(drone)) return;  // retry next tick until both tick and physics are frozen
     g_m.hasPose = false;
     g_m.dirty = false;
     g_m.haveStateBits = false;
     g_m.window.Close();
-    D::SuppressTick(drone);
     g_m.suppressedDrone.Set(drone);
-    UE_LOGI("drone_sync: CLIENT suppressed flight tick on drone %p", drone);
+    UE_LOGI("drone_sync: CLIENT froze mirror tick+physics on drone %p", drone);
 }
 
 // One word of the host's onto this peer's drone: the pose into the interpolation, then the FX and gate
@@ -365,7 +378,7 @@ bool OnSackDestroyReceived(void* actor) {
 
 void OnDisconnect() {
     if (void* drone = g_m.suppressedDrone.Get()) {
-        D::RestoreTick(drone);  // restore single-player flight
+        D::UnfreezeMirror(drone);  // restore single-player tick + physics
     }
     g_m = DroneMirror{};
     g_hostDrone.Reset();
