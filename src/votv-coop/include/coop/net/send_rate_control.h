@@ -257,6 +257,9 @@ private:
         int         rttBucketMin[kRttMinBuckets]{};
         uint64_t    rttBucketSec[kRttMinBuckets]{};
         BaseHistory base;
+        // Fallback minimum transport ping while no admitted probe has populated `base`.
+        // Lets a link busy from its first second (e.g. a joining download) climb above its real RTT.
+        int         pingBaseMinMs = -1;
 
         // ---- The law's state: two smoothed byte rates and what they decided ----
         // Acknowledged delivery, smoothed. The term `inflight` is divided by, so RELIABLE-ONLY:
@@ -317,7 +320,9 @@ private:
     // The smallest round trip in the rttMin window, or -1 with nothing measured yet.
     static int RttMinFor_(const Measured& m, uint64_t nowMs);
     static const char* LawName_(LawKind kind);
-    // "<n> ms", or "-" while there is no base: the text both log lines print after `base=`.
+    // Base RTT read by the law: admitted probe base if present, else minimum transport ping fallback.
+    static int EffectiveBaseMs_(const Measured& m);
+    // "<n> ms", "<n> ms (ping)", or "-" while there is no base: printed after `base=`.
     static void FormatBase_(const Measured& m, char* buf, size_t cap);
     // Retire outstanding probes older than kProbeLostMs, counting them lost.
     static void ExpireOutstanding_(Measured& m, uint64_t nowMs);

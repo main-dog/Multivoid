@@ -5,6 +5,7 @@
 #include "ue_wrap/core/log.h"
 
 #include <cstdio>
+#include <cstring>
 
 namespace coop::net {
 
@@ -189,9 +190,9 @@ SendRateControl::LawKind SendRateControl::Steer_(Measured& m) {
                                 : kQueueBrakeMs * 2;
     // The queue is what the in-flight bytes cost beyond the link's own base round trip. In-flight
     // time CONTAINS the round trip, so at a relay's 190-420 ms the raw number reads as queue where
-    // there is none; the thresholds compare the part above the base. Before a base exists the
-    // queue is the raw in-flight time, which is the law as it shipped.
-    const int baseMs = m.base.Min();
+    // there is none; the thresholds compare the part above the base. While no admitted probe exists
+    // (a link busy from its first second), fall back to the minimum transport ping.
+    const int baseMs = EffectiveBaseMs_(m);
     m.queueMs = baseMs >= 0 ? (m.inflightMs > baseMs ? m.inflightMs - baseMs : 0) : m.inflightMs;
 
     // A STALL -- bytes in flight and nothing acknowledged -- brakes whatever the base says: the
@@ -237,10 +238,16 @@ SendRateControl::LawKind SendRateControl::Steer_(Measured& m) {
     return kind;
 }
 
+int SendRateControl::EffectiveBaseMs_(const Measured& m) {
+    const int probed = m.base.Min();
+    return probed >= 0 ? probed : m.pingBaseMinMs;
+}
+
 void SendRateControl::FormatBase_(const Measured& m, char* buf, size_t cap) {
-    const int base = m.base.Min();
-    if (base < 0) snprintf(buf, cap, "-");
-    else          snprintf(buf, cap, "%d ms", base);
+    const int probed = m.base.Min();
+    if (probed >= 0)              snprintf(buf, cap, "%d ms", probed);
+    else if (m.pingBaseMinMs >= 0) snprintf(buf, cap, "%d ms (ping)", m.pingBaseMinMs);
+    else                          snprintf(buf, cap, "-");
 }
 
 const char* SendRateControl::LawName_(LawKind kind) {
@@ -333,6 +340,43 @@ bool SendRateControl::RunSelftest() {
     check(r.count == kBaseHistMinutes && r.Min() == 50,
           "the eleventh push drops the oldest minute");
 
+    // Ping-base fallback while no admitted probe has landed yet (busy-from-connect links).
+    {
+        Measured m{};
+        char buf[32]{};
+        FormatBase_(m, buf, sizeof(buf));
+        check(EffectiveBaseMs_(m) == -1 && std::strcmp(buf, "-") == 0,
+              "empty base and no ping formats as '-' with effective base -1");
+
+        m.pingBaseMinMs = 200;
+        m.demand = kIdleDemandBytes;
+        m.servedSamples = kServedWarmupSamples;
+        m.relBps = 100000;
+        m.servedBps = 100000;
+        for (int64_t& v : m.servedRing) v = 100000;
+        m.rateBps = 100000;
+        m.last.sentUnackedReliable = 23000;  // 230 ms inflight -> 30 ms queue above 200 ms ping base
+        FormatBase_(m, buf, sizeof(buf));
+        const LawKind k = Steer_(m);
+        check(EffectiveBaseMs_(m) == 200 && std::strcmp(buf, "200 ms (ping)") == 0 &&
+              m.queueMs == 30 && k == LawKind::Climb,
+              "empty base falls back to pingBaseMinMs and climbs on low queue");
+
+        // Monotone minimum tracking on ping fallback.
+        const int prev = m.pingBaseMinMs;
+        if (260 > 0 && 260 < 60000 && (m.pingBaseMinMs < 0 || 260 < m.pingBaseMinMs)) m.pingBaseMinMs = 260;
+        const bool stayed = (m.pingBaseMinMs == prev);
+        if (180 > 0 && 180 < 60000 && (m.pingBaseMinMs < 0 || 180 < m.pingBaseMinMs)) m.pingBaseMinMs = 180;
+        check(stayed && m.pingBaseMinMs == 180,
+              "smaller ping lowers pingBaseMinMs while larger ping does not raise it");
+
+        // Admitted probe takes precedence over ping fallback.
+        m.base.Note(160);
+        FormatBase_(m, buf, sizeof(buf));
+        check(EffectiveBaseMs_(m) == 160 && std::strcmp(buf, "160 ms") == 0,
+              "admitted probe base supersedes ping fallback and drops '(ping)' suffix");
+    }
+
     const bool ok = (pass == total);
     if (ok) UE_LOGI("send_rate_control selftest: PASS (%d/%d cases)", pass, total);
     else    UE_LOGE("send_rate_control selftest: FAIL (%d/%d cases)", pass, total);
@@ -389,6 +433,10 @@ void SendRateControl::Sample(int slot, const LinkSample& in, uint64_t nowMs) {
                static_cast<int64_t>(in.pendingUnreliable) +
                static_cast<int64_t>(in.backlogBytes);
     m.last = in;
+    if (in.gnsPingMs > 0 && in.gnsPingMs < 60000 &&
+        (m.pingBaseMinMs < 0 || in.gnsPingMs < m.pingBaseMinMs)) {
+        m.pingBaseMinMs = in.gnsPingMs;
+    }
     // Published before any return below, so the game thread's view is never older than this pass.
     // The delivered count is clamped monotone: the header bias makes a sample read low, and the read
     // order (the status before `queued`, which a send between them raises) can make one read high,

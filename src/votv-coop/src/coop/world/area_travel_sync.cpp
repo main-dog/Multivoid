@@ -9,6 +9,7 @@
 #include "coop/interactables/sat_console_sync.h"
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
+#include "coop/player/death_revive.h"
 #include "coop/player/movement_ledger.h"
 #include "coop/player/players_registry.h"
 #include "coop/player/remote_player.h"
@@ -568,6 +569,7 @@ sg::Verdict OnLoadLevelAsAreaPre(const sg::Call& call) {
     if (!IsCoopAllowedTravelLevel(targetLevel)) {
         UE_LOGW("area_travel_sync: REFUSED lib_C::load level as area('%ls', area='%ls') "
                 "-- blocked BEFORE createAreaSlot", targetLevel.c_str(), areaName.c_str());
+        coop::death_revive::NoteSubLevelTravelRefused(false);
         coop::chat_feed::Push(L"That way is closed while playing together.", coop::chat_feed::Keep::Transient);
         return sg::Verdict::Cancel;
     }

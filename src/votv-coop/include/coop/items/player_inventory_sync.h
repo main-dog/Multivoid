@@ -60,19 +60,10 @@ bool HasPendingApply();
 // other load in the process -- a later Host-with-save above all -- is left alone. Any thread.
 void BeginJoinApply();
 
-// CLIENT: where the join's world appearance puts this player, taken once: a later body in the same
-// session is a respawn, which belongs at the start point. ProfilePose fills x, y, z and yaw with where
-// the applied profile says the player stood. AtHost (the dev row join_at_host) leaves the player where
-// the transferred save put it, the host's own position. StartPoint on a first join, for a player who
-// left dead, with no profile applied, and for every later body: the KPP gate while the world is a
-// fresh game (day 0 to 2), after that the floor beside the base's bed (coop/player/shelter_spot),
-// the KPP when none is found. net_pump picks between them. Game thread.
-enum class JoinPlacement : uint8_t { StartPoint, ProfilePose, AtHost };
-JoinPlacement TakeJoinPlacement(float& x, float& y, float& z, float& yaw, bool* poseInCavesOut = nullptr);
-
-// CLIENT: true (and clears) when the applied join profile carried a standing pose from sl_caves
-// while joining into untitled_1, so net_pump places near the cave exit / host / base instead of KPP.
-bool ConsumeJoinProfileFromCaves();
+// CLIENT: consume the join decision once on the game thread, with its map
+// and coordinates. See join_spawn.h. Later appearances use the start point.
+struct JoinSpawn;
+[[nodiscard]] JoinSpawn TakeJoinPlacement(bool worldInCaves);
 
 // Per-slot disconnect (host): re-arm the on-join push for that slot. The leaver's profile stays
 // held by GUID. Client: no-op. Game thread.

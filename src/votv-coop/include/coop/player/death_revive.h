@@ -52,8 +52,10 @@ void NoteRunEndCancelled(void* author, const wchar_t* authorClass, bool authorIs
 // is cleared over the cleanup window. Any thread.
 void NotePeerPuppetRunEndCancelled();
 
-// A sub-level travel (e.g. sl_caves) was refused in a live session: clear its black screen and pause. Any thread.
-void NoteSubLevelTravelRefused();
+// A sub-level travel (e.g. sl_caves or backrooms) was refused in a live session: clear its black
+// screen, game-over overlay and pause, and when `localClip` is true also wake and rescue the local
+// player to a safe spot without dropping inventory. Any thread.
+void NoteSubLevelTravelRefused(bool localClip = false);
 
 // The unconditional watchdog, driven from the thread that POSTS the pump composite rather than
 // from inside it -- a lens found it riding in the composite, where a stalled game thread stops

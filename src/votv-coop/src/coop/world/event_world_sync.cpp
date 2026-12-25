@@ -18,6 +18,8 @@
 #include "coop/net/protocol.h"
 #include "coop/net/session.h"
 #include "coop/player/players_registry.h"
+#include "coop/session/net_pump.h"
+#include "coop/session/world_load_episode.h"
 #include "coop/world/spawn_authority.h"
 
 #include "ue_wrap/core/asset_load.h"
@@ -72,6 +74,7 @@ constexpr const wchar_t* kPoofPath = L"/Game/objects/misc/radiotowerPoof.radioto
 constexpr const wchar_t* kCorpsePath = L"/Game/objects/misc/lockerCorpse.lockerCorpse_C";
 constexpr const wchar_t* kRainPath = L"/Game/objects/event_fleshRain.event_fleshRain_C";
 constexpr long long kHoldMs = 30000;     // how long a cue waits for its target
+constexpr long long kMeatRainHoldMs = 60000; // meat rain waits until post-snapshot load tail quiesces
 constexpr float kLockerReach = 250.f;    // how far a client's locker may stand from the host's and still be it
 
 std::atomic<coop::net::Session*> g_session{nullptr};
@@ -400,6 +403,9 @@ bool Apply(const Pending& c) {
     case kCuePoof:
         return SpawnOwn(L"radiotowerPoof_C", kPoofPath);
     case kCueMeatRain:
+        // Wait until the joining world has settled and its load tail quiesced so client rain clumps
+        // do not perturb the quiescence census.
+        if (!coop::net_pump::IsWorldSettled() || !coop::world_load_episode::HasQuiesced()) return false;
         return SpawnOwn(L"event_fleshRain_C", kRainPath);
     case kCueLockerCorpse: {
         void* cls = ue_wrap::asset_load::LoadObjectByPath(kCorpsePath);
@@ -477,10 +483,11 @@ void Tick() {
     for (size_t i = 0; i < g_pending.size();) {
         const Pending c = g_pending[i];
         const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - c.since).count();
+        const long long holdCapMs = (c.id == kCueMeatRain) ? kMeatRainHoldMs : kHoldMs;
         if (Apply(c)) {
             g_pending.erase(g_pending.begin() + static_cast<std::ptrdiff_t>(i));
-        } else if (waited > kHoldMs) {
-            UE_LOGW("event_world: cue %u found no target on this peer in %lld s -- dropped", c.id, kHoldMs / 1000);
+        } else if (waited > holdCapMs) {
+            UE_LOGW("event_world: cue %u found no target on this peer in %lld s -- dropped", c.id, holdCapMs / 1000);
             g_pending.erase(g_pending.begin() + static_cast<std::ptrdiff_t>(i));
         } else {
             ++i;

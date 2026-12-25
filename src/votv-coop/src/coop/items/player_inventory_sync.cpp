@@ -6,6 +6,7 @@
 #include "coop/config/config.h"
 #include "coop/items/inventory_wire.h"
 #include "coop/items/player_profile.h"
+#include "coop/items/join_spawn.h"
 #include "coop/player/player_profile_store.h"
 #include "coop/player/players_registry.h"
 #include "coop/save/save_scratch.h"  // IsScratch: the join capture is not the hosted world saved
@@ -84,11 +85,7 @@ constexpr auto kAsmTtl      = std::chrono::seconds(30);
 coop::blob_chunks::Assembler g_clientAssembler;
 coop::inventory_wire::PartJoiner g_clientParts;
 coop::player_profile::Profile g_pendingApply;
-// Client: where the join's world appearance puts this player, and the pose for a ProfilePose; the
-// placement reads both once (TakeJoinPlacement).
-coop::player_profile::Pose g_joinPose;
-JoinPlacement g_joinPlacement = JoinPlacement::StartPoint;
-bool g_joinProfileFromCaves = false;
+JoinSpawn g_joinSpawn;
 
 bool JoinStaysAtHost() {
     static const bool s = coop::config::ResolveFlag(::coop::config_registry::rows::join_at_host);
@@ -286,16 +283,14 @@ void OnSaveObjectReady(void* saveSlotObject) {
         UE_LOGW("player_inventory[client]: the host's effect records were not removed -- this player may "
                 "start with the host's effects");
     g_profileApplied = false;
-    g_joinPose = {};
-    g_joinProfileFromCaves = false;
-    g_joinPlacement = JoinStaysAtHost() ? JoinPlacement::AtHost : JoinPlacement::StartPoint;
+    g_joinSpawn = {JoinStaysAtHost() ? JoinPlacement::AtHost : JoinPlacement::StartPoint};
     const std::wstring loadArea = ue_wrap::engine::LoadingSaveArea();
     const bool inArea = !loadArea.empty() && ::_wcsicmp(loadArea.c_str(), L"main") != 0;
     const bool saveIsCaves = ::_wcsicmp(loadArea.c_str(), L"caves") == 0;
     namespace N = ue_wrap::profile::name;
     if (!g_hasPendingApply.load(std::memory_order_acquire)) {
         const bool emptied = StartAfresh(saveSlotObject);
-        if (g_joinPlacement == JoinPlacement::StartPoint && !inArea)
+        if (g_joinSpawn.kind == JoinPlacement::StartPoint && !inArea)
             ue_wrap::vitals::WritePlayerTransform(saveSlotObject, N::kKPPSpawnX, N::kKPPSpawnY,
                                                   N::kKPPSpawnZ, 0.f);
         UE_LOGE("player_inventory[client]: SaveObjectReady with no profile from the host -- %s; this "
@@ -335,30 +330,18 @@ void OnSaveObjectReady(void* saveSlotObject) {
     }
     // The pose is a world position off the wire: finite and inside the bound every other world
     // position on the wire is held to (an extreme finite coordinate still asserts in the engine).
-    const auto& pose = prof.pose;
-    auto inWorld = [](float c) { return std::isfinite(c) && std::fabs(c) <= coop::net::kMaxCoord; };
-    if (alive && pose.valid && inWorld(pose.x) && inWorld(pose.y) && inWorld(pose.z) &&
-        std::isfinite(pose.yaw)) {
-        if (pose.inCaves == saveIsCaves) {
-            g_joinPose = pose;
-        } else {
-            g_joinProfileFromCaves = pose.inCaves;
-            UE_LOGI("player_inventory[client]: saved pose is from %s but joined world is %s -- using safe spawn for target map",
-                    pose.inCaves ? "sl_caves" : "untitled_1",
-                    saveIsCaves ? "sl_caves" : "untitled_1");
-        }
-    }
-    // Where the game itself believes this player is: its anti-noclip check falls back there, and
-    // in a join capture that is where the HOST stood.
-    if (g_joinPlacement != JoinPlacement::AtHost && g_joinPose.valid) g_joinPlacement = JoinPlacement::ProfilePose;
+    g_joinSpawn = JoinSpawn::ForSave(prof.pose, alive, JoinStaysAtHost(), saveIsCaves, coop::net::kMaxCoord);
+    const auto placement = g_joinSpawn.kind;
+    const auto& pose = g_joinSpawn.pose;
+    if (alive && prof.pose.valid && prof.pose.inCaves != saveIsCaves && placement != JoinPlacement::AtHost)
+        UE_LOGI("player_inventory[client]: saved pose is from %s but joined world is %s -- using safe spawn for target map",
+                prof.pose.inCaves ? "sl_caves" : "untitled_1", saveIsCaves ? "sl_caves" : "untitled_1");
+    // The game's anti-noclip fallback also reads this transform. Never put
+    // main-map coordinates in the copy of an area save.
     bool placed = true;
-    if (g_joinPlacement == JoinPlacement::ProfilePose)
-        placed = ue_wrap::vitals::WritePlayerTransform(saveSlotObject, g_joinPose.x, g_joinPose.y,
-                                                       g_joinPose.z, g_joinPose.yaw);
-    // The start point's own spot (the base bed, shelter_spot) needs the world to find, and the world
-    // does not exist yet: the save gets the KPP, and the appearance moves the player to the bed's spot.
-    // Never write KPP coords into an area save (e.g. areas/caves.sav).
-    else if (g_joinPlacement == JoinPlacement::StartPoint && !inArea)
+    if (placement == JoinPlacement::ProfilePose)
+        placed = ue_wrap::vitals::WritePlayerTransform(saveSlotObject, pose.x, pose.y, pose.z, pose.yaw);
+    else if (placement != JoinPlacement::AtHost && !inArea)
         placed = ue_wrap::vitals::WritePlayerTransform(saveSlotObject, N::kKPPSpawnX, N::kKPPSpawnY,
                                                        N::kKPPSpawnZ, 0.f);
     g_profileApplied = true;
@@ -367,8 +350,8 @@ void OnSaveObjectReady(void* saveSlotObject) {
             saveSlotObject, prof.record.size(),
             !vitalsOk ? "NOT WRITTEN" : alive ? "restored" : "fresh", pv.health, pv.maxHealth, pv.food,
             pv.sleep,
-            g_joinPlacement == JoinPlacement::AtHost        ? "the host's (join_at_host)"
-            : g_joinPlacement == JoinPlacement::ProfilePose ? "restored"
+            placement == JoinPlacement::AtHost        ? "the host's (join_at_host)"
+            : placement == JoinPlacement::ProfilePose ? "restored"
                                                             : "start point",
             placed ? "" : ", playerTransform NOT written");
 }
@@ -544,10 +527,9 @@ void OnReliable(const coop::net::BlobChunkPayload& p, uint8_t senderPeerSlot) {
     }
     // Held in memory, by GUID; the disk copy is cut with the host's world save (the store's header
     // says why no other moment will do).
-    coop::player_profile_store::Put(guid, std::move(blob),
-                                    coop::player_profile_store::NickForJson(
-                                        coop::player_handshake::NicknameForSlot(senderPeerSlot)));
-    ++g_profilesReceived;
+    if (coop::player_profile_store::Put(guid, std::move(blob),
+            coop::player_profile_store::NickForJson(coop::player_handshake::NicknameForSlot(senderPeerSlot))))
+        ++g_profilesReceived;
 }
 
 SendStats LastSend() { return g_lastSendStats; }
@@ -570,10 +552,8 @@ bool SendInventoryToSlot(int peerSlot) {
     namespace PS = coop::player_profile_store;
     const PS::Found found = PS::Get(guid, blob);
     // A profile that is there and does not read (a corrupt or locked file, a blob of a build this
-    // one cannot parse) is a RETURNING player: they start afresh for this session, and nothing they
-    // stream back may be written over what is on disk.
-    coop::player_profile::Profile parsed;
-    const bool usable = found == PS::Found::Yes && coop::inventory_wire::Deserialize(blob, parsed);
+    // one cannot parse) is a RETURNING player. Preserve unreadable files before new writes.
+    const bool usable = found == PS::Found::Yes;  // verified before holding or loading, including .bak
     if (!usable && found != PS::Found::Absent) PS::Quarantine(guid);
     coop::starter_suitcase::NoteReturning(peerSlot);  // whatever the slot's last joiner was owed is not this one's
     if (!usable) {
@@ -594,7 +574,7 @@ bool SendInventoryToSlot(int peerSlot) {
         coop::inventory_wire::SplitParts(blob, coop::blob_chunks::MaxBlobBytes(), ++g_hostPartGroup[peerSlot]);
     if (parts.empty()) {
         UE_LOGE("player_inventory: slot %d guid=%s -- the stored profile (%zu bytes) is past the %zu parts the transport "
-                "carries; the player starts afresh", peerSlot, guid.c_str(), blob.size(),
+                "carries; join apply not sent, profile preserved", peerSlot, guid.c_str(), blob.size(),
                 coop::inventory_wire::kMaxParts);
         return false;
     }
@@ -619,24 +599,8 @@ bool HasPendingApply() { return g_hasPendingApply.load(std::memory_order_acquire
 
 void BeginJoinApply() { g_joinApplyArmed.store(true, std::memory_order_release); }
 
-JoinPlacement TakeJoinPlacement(float& x, float& y, float& z, float& yaw, bool* poseInCavesOut) {
-    const JoinPlacement at = g_joinPlacement;
-    if (at == JoinPlacement::ProfilePose) {
-        x = g_joinPose.x; y = g_joinPose.y; z = g_joinPose.z; yaw = g_joinPose.yaw;
-        if (poseInCavesOut) *poseInCavesOut = g_joinPose.inCaves;
-    } else if (poseInCavesOut) {
-        *poseInCavesOut = false;
-    }
-    // The join's appearance only: a later body in this session is a respawn.
-    g_joinPlacement = JoinPlacement::StartPoint;
-    g_joinPose = {};
-    return at;
-}
-
-bool ConsumeJoinProfileFromCaves() {
-    const bool v = g_joinProfileFromCaves;
-    g_joinProfileFromCaves = false;
-    return v;
+JoinSpawn TakeJoinPlacement(bool worldInCaves) {
+    return g_joinSpawn.Take(worldInCaves);
 }
 
 void OnDisconnectForSlot(int peerSlot) {
@@ -644,8 +608,11 @@ void OnDisconnectForSlot(int peerSlot) {
     if (!s || s->role() != coop::net::Role::Host) return;
     // The leaver's profile stays held by GUID: a rejoin gets it back, and the next save of the
     // host's world cuts it to disk with everyone else's.
-    if (peerSlot >= 0 && peerSlot < coop::net::kMaxPeers)
-        { g_applySentToSlot[peerSlot] = false; g_hostParts.ClearSlot(static_cast<uint8_t>(peerSlot)); }  // a rejoin re-pushes the apply blob; a half-joined group is gone
+    if (peerSlot >= 0 && peerSlot < coop::net::kMaxPeers) {
+        g_applySentToSlot[peerSlot] = false;
+        g_assembler.ClearSlot(static_cast<uint8_t>(peerSlot));
+        g_hostParts.ClearSlot(static_cast<uint8_t>(peerSlot));
+    }
 }
 
 void OnDisconnect() {
@@ -657,9 +624,7 @@ void OnDisconnect() {
     // to a new world.
     g_lastItemsHash = 0;
     g_lastSend = Clock::time_point{};
-    g_joinPose = {};
-    g_joinProfileFromCaves = false;
-    g_joinPlacement = JoinPlacement::StartPoint;
+    g_joinSpawn = {};
     g_standingPose = {};
     g_oversizeHash = 0;
     g_lastPoll = Clock::time_point{};
@@ -669,6 +634,9 @@ void OnDisconnect() {
     g_pendingApply = coop::player_profile::Profile{};
     g_clientAssembler.Clear();
     g_clientParts.Clear();
+    g_assembler.Clear();
+    g_hostParts.Clear();
+    g_applySentToSlot.fill(false);
 }
 
 }  // namespace coop::player_inventory_sync

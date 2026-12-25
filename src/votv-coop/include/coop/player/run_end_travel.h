@@ -62,13 +62,22 @@ enum class Judgement : uint8_t {
 // what a `loadLevel("menu", ...)` call would pass as `__WorldContext`. Game thread.
 Judgement JudgeMenuTravel(void* author);
 
+// Same classification for `lib_C::end` and `KismetSystemLibrary::QuitGame`. Game thread.
+Judgement JudgeQuitCall(void* author);
+
 // Diagnostics for the acceptance instrument. `seen` counts every `loadLevel` the gate reached,
 // `menuSeen` those bound for the menu, `cancelled` those refused: a quiet seam and an absent one
 // read the same in `cancelled` alone, which is what made the field log ambiguous in the first
 // place.
 bool WatchInstalled();
+bool EndWatchLive();
+bool QuitHookInstalled();
 unsigned long long TravelsSeen();
 unsigned long long MenuTravelsSeen();
 unsigned long long TravelsCancelled();
+unsigned long long EndCallsSeen();
+unsigned long long EndCallsCancelled();
+unsigned long long QuitCallsSeen();
+unsigned long long QuitCallsCancelled();
 
 }  // namespace coop::player::run_end_travel

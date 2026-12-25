@@ -3,12 +3,16 @@
 #include "coop/player/shelter_spot.h"
 
 #include "coop/config/config.h"
+#include "coop/player/players_registry.h"
+#include "coop/player/remote_player.h"
 #include "ue_wrap/actors/sleep.h"
 #include "ue_wrap/core/log.h"
+#include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/sdk_profile_names.h"
 #include "ue_wrap/core/types.h"
 #include "ue_wrap/engine/engine.h"
 #include "ue_wrap/engine/engine_nav.h"
+#include "ue_wrap/engine/world_identity.h"
 
 #include <atomic>
 #include <cmath>
@@ -63,6 +67,29 @@ const char* KindName(Kind k) {
 }
 
 Target Choose(void* pawn) {
+    if (ue_wrap::world_identity::IsInCavesWorld()) {
+        namespace R = ue_wrap::reflection;
+        for (void* ao : R::FindObjectsByClass(L"area_out_C")) {
+            if (!ao || !R::IsLive(ao) || R::NameStartsWith(R::NameOf(ao), L"Default__")) continue;
+            ue_wrap::FVector loc{};
+            if (E::TryGetActorLocation(ao, loc)) {
+                UE_LOGI("shelter_spot: sl_caves rescue -> area_out_C (%.0f,%.0f,%.0f)", loc.X, loc.Y, loc.Z + 50.f);
+                return {Kind::Bed, loc.X, loc.Y, loc.Z + 50.f};
+            }
+        }
+        for (uint8_t slot = 0; slot < coop::players::kMaxPeers; ++slot) {
+            coop::RemotePlayer* rp = coop::players::Registry::Get().Puppet(slot);
+            if (!rp || !rp->valid()) continue;
+            ue_wrap::FVector loc{};
+            if (rp->TryGetLocation(loc)) {
+                UE_LOGI("shelter_spot: sl_caves rescue -> puppet slot %u (%.0f,%.0f,%.0f)",
+                        static_cast<unsigned>(slot), loc.X + 80.f, loc.Y, loc.Z + 20.f);
+                return {Kind::Bed, loc.X + 80.f, loc.Y, loc.Z + 20.f};
+            }
+        }
+        UE_LOGI("shelter_spot: sl_caves rescue -> default cave point (-300,0,-100)");
+        return {Kind::Bed, -300.f, 0.f, -100.f};
+    }
     if (BedLookupDisabled()) return Fallback("VOTVCOOP_DEATH_NO_BED=1, the bed lookup is switched off");
     void* const bed = ue_wrap::sleep::NearestBed({P::name::kKPPSpawnX, P::name::kKPPSpawnY, P::name::kKPPSpawnZ});
     if (!bed) return Fallback("no bed in the world");

@@ -53,6 +53,7 @@
 #include "coop/world/area_travel_sync.h"
 #include "coop/items/broom_stroke.h"
 #include "coop/props/trash_morph_gate.h"
+#include "coop/items/join_spawn.h"
 #include "coop/items/player_inventory_sync.h"  // TakeJoinPlacement: where the join's appearance goes
 #include "coop/session/teleport_client.h"  // the checkpoint join spawn (the client pawn-Set edge)
 #include "ue_wrap/core/types.h"
@@ -65,6 +66,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -114,7 +116,7 @@ constexpr int32_t kFreshGameLastDay = 2;
 // change's re-announce is owed, so a swapped world's body waits for that world's own announce), in the
 // same tick, before the pose stream opens: no peer sees the KPP pose the save left the body at. A later
 // body in a ready world (a respawn) is paid on its next tick. Game thread; cleared with the session and when the connection goes.
-bool g_startPointOwed = false;
+std::optional<coop::player_inventory_sync::JoinPlacement> g_startPointOwed;
 
 // The ceiling on the transparent bypass after a flee. The bypass covers the world teardown (the
 // detour otherwise stalls the 50k-actor untitled_1 teardown) and releases the moment
@@ -203,7 +205,7 @@ void OnSessionStart() {
     g_wasConnected = false;
     g_wasConnectedBySlot.fill(false);
     g_localDeathHandled = false;
-    g_startPointOwed = false;
+    g_startPointOwed.reset();
     g_fleeing = false;  // re-arm the one-shot flee for this new session
     coop::death_revive::OnSessionStart();          // the arm + per-death latches
     coop::player::run_end_travel::OnSessionStart();  // the run-ending seam's counters + one-shots
@@ -247,7 +249,7 @@ void TearDownSession(coop::net::Session& session, const char* why) {
     g_wasConnected = false;
     g_wasConnectedBySlot.fill(false);
     ForgetWorldReadyAnnounce();
-    g_startPointOwed = false;  // owed against the announce just forgotten
+    g_startPointOwed.reset();  // owed against the announce just forgotten
     for (int slot = 0; slot < coop::players::kMaxPeers; ++slot) {
         // DestroySlot is the puppet's Destroy plus UnregisterPuppet; its interleave with DisconnectSlot
         // is composed here only.
@@ -429,7 +431,7 @@ void Tick(coop::net::Session& session) {
 
     if (!isConnected) {
         ForgetWorldReadyAnnounce();  // re-announce next connection
-        g_startPointOwed = false;
+        g_startPointOwed.reset();
     }
 
     if (g_wasConnected && !isConnected) {
@@ -565,20 +567,16 @@ void Tick(coop::net::Session& session) {
         // The start point is owed here and paid once the world is ready (g_startPointOwed).
         if (localNow && isConnected && !isHost) {
             namespace PIS = coop::player_inventory_sync;
-            float x = 0, y = 0, z = 0, yaw = 0;
-            switch (PIS::TakeJoinPlacement(x, y, z, yaw)) {
+            const auto spawn = PIS::TakeJoinPlacement(ue_wrap::world_identity::IsInCavesWorld());
+            switch (spawn.kind) {
             case PIS::JoinPlacement::ProfilePose: {
-                bool poseInCaves = false;
-                if (PIS::TakeJoinPlacement(x, y, z, yaw, &poseInCaves) == PIS::JoinPlacement::ProfilePose) {
-                    if (poseInCaves != ue_wrap::world_identity::IsInCavesWorld()) {
-                        g_startPointOwed = true;
-                        UE_LOGW("net_pump: CLIENT profile pose map mismatch (poseInCaves=%d worldInCaves=%d) -- using safe spawn instead",
-                                poseInCaves ? 1 : 0, ue_wrap::world_identity::IsInCavesWorld() ? 1 : 0);
-                    } else {
-                        coop::teleport_client::ApplyLocally({x, y, z, 0.f, yaw, 0.f});
-                        UE_LOGI("net_pump: CLIENT spawn -> the profile's pose (%.0f, %.0f, %.0f) yaw=%.0f",
-                                x, y, z, yaw);
-                    }
+                const auto& p = spawn.pose;
+                if (coop::teleport_client::ApplyLocally({p.x, p.y, p.z, 0.f, p.yaw, 0.f})) {
+                    UE_LOGI("net_pump: CLIENT spawn -> the profile's pose (%.0f, %.0f, %.0f) yaw=%.0f",
+                            p.x, p.y, p.z, p.yaw);
+                } else {
+                    UE_LOGW("net_pump: failed to apply the profile's pose, using the map start");
+                    g_startPointOwed = PIS::JoinPlacement::StartPoint;
                 }
                 break;
             }
@@ -586,15 +584,17 @@ void Tick(coop::net::Session& session) {
                 UE_LOGI("net_pump: CLIENT spawn -> left where the transferred save put it, the host's "
                         "position (join_at_host)");
                 break;
+            case PIS::JoinPlacement::CaveExit:
             case PIS::JoinPlacement::StartPoint:
-                g_startPointOwed = true;
+                g_startPointOwed = spawn.kind;
                 UE_LOGI("net_pump: CLIENT spawn -> the start point, placed once the world is ready");
                 break;
             }
         }
     }
     if (g_startPointOwed && g_netLocal.Raw() && IsInAnnouncedWorld(g_netLocal.Raw())) {
-        g_startPointOwed = false;
+        const bool fromCaves = *g_startPointOwed == coop::player_inventory_sync::JoinPlacement::CaveExit;
+        g_startPointOwed.reset();
         if (ue_wrap::world_identity::IsInCavesWorld()) {
             // Keep cave spawn unless stranded far from host (e.g. near KPP coordinates).
             ue_wrap::FVector cur{};
@@ -642,7 +642,7 @@ void Tick(coop::net::Session& session) {
                 UE_LOGI("net_pump: CLIENT joined into sl_caves -- keeping cave spawn (skipping base start-point teleport)");
             }
         } else if (coop::area_travel_sync::ConsumeRecentAreaReturnToMain() ||
-                   coop::player_inventory_sync::ConsumeJoinProfileFromCaves()) {
+                   fromCaves) {
             // Returning from sl_caves (or joining main with a caves profile): place beside the host
             // puppet if known, else right outside the cave entrance area_transition_C targeting sl_caves,
             // else shelter_spot (never warp blindly to KPP or an arbitrary area_transition_C).

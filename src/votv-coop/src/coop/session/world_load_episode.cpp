@@ -9,6 +9,7 @@
 #include "coop/session/save_replay_watch.h"
 
 #include "coop/creatures/npc_sync.h"          // IsAllowlistedClass (the NPC load tail)
+#include "coop/element/registry.h"            // SnapshotActorsByType (exclude host mirrors)
 #include "coop/props/prop_element_tracker.h"  // HasSeededOnce / InPurgeEpisode (purge-aware progress)
 #include "coop/props/prop_lifecycle.h"        // IsPerPlayerPropClass
 #include "ue_wrap/core/cached_obj_ref.h"
@@ -18,11 +19,13 @@
 #include "ue_wrap/core/object_index.h"
 #include "ue_wrap/core/reflection.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace coop::world_load_episode {
 
@@ -122,8 +125,11 @@ void ReconLowerGT_(const char* why) {
 // throttled and only while a session is open. Stability is about population CHANGE, not membership:
 // a claimed still-keyless actor contributes a constant term that cannot block the latch.
 // One object's term of the census, its class already told: (a) an allowlisted NPC, or (b) a keyed interactable.
-int TailTerm_(void* obj, bool npc) {
+// Host-streamed mirrors are excluded: an active event (e.g. event_fleshRain_C spawning 5 clumps/s) streams
+// keyless mirror props/piles continuously, which otherwise blocks post-snapshot quiescence for 40-120 s.
+int TailTerm_(void* obj, bool npc, const std::vector<void*>& mirrors) {
     if (!R::IsLive(obj)) return 0;
+    if (!mirrors.empty() && std::binary_search(mirrors.begin(), mirrors.end(), obj)) return 0;
     if (R::NameStartsWith(R::NameOf(obj), L"Default__")) return 0;  // CDO (alloc-free)
     if (npc) return 1;
     // (b') The chipPile field, counted even mid-purge.
@@ -136,15 +142,28 @@ int TailTerm_(void* obj, bool npc) {
 struct TailWalk_ {
     int  unsettled;
     bool npc;
+    const std::vector<void*>* mirrors;
 };
 
 int CountLoadTailUnsettled_() {
+    std::vector<void*> mirrors;
+    std::vector<coop::element::Registry::ActorIdPair> pairs;
+    const auto collectMirrors = [&](coop::element::ElementType type) {
+        coop::element::Registry::Get().SnapshotActorsByType(type, pairs);
+        for (const auto& pr : pairs) {
+            if (pr.mirror && pr.actor) mirrors.push_back(pr.actor);
+        }
+    };
+    collectMirrors(coop::element::ElementType::Prop);
+    collectMirrors(coop::element::ElementType::Npc);
+    std::sort(mirrors.begin(), mirrors.end());
+
     // The object index lists each class's instances, so the census reads the two populations' own classes: a
     // few thousand objects, where the array holds a couple of hundred thousand (about 35 ms a walk, and the
     // probe needs ten in a row: the stutter a joiner felt once its loading screen dropped). While the index
     // trails the engine its membership is not the array's, and the array is walked as before.
     if (ue_wrap::object_index::IsSeeded() && ue_wrap::object_index::Backlog() == 0) {
-        TailWalk_ walk{0, false};
+        TailWalk_ walk{0, false, &mirrors};
         ue_wrap::object_index::ForEachClass([](void* ctx, void* cls, void* /*anyInstance*/) {
             TailWalk_* w = static_cast<TailWalk_*>(ctx);
             // (a) before (b), as the array walk tests them: an unresolved allowlist degrades to prop-only.
@@ -153,7 +172,7 @@ int CountLoadTailUnsettled_() {
             else return;
             ue_wrap::object_index::ForEachInstance(cls, [](void* c, void* obj, int32_t) {
                 TailWalk_* inner = static_cast<TailWalk_*>(c);
-                inner->unsettled += TailTerm_(obj, inner->npc);
+                inner->unsettled += TailTerm_(obj, inner->npc, *inner->mirrors);
             }, w);
         }, &walk);
         return walk.unsettled;
@@ -166,8 +185,8 @@ int CountLoadTailUnsettled_() {
         void* cls = R::ClassOf(obj);
         // (a) The allowlisted-NPC load tail, then (b) the keyless-prop load tail. Lineage tests first, so the
         // name and liveness reads run only for the few that pass.
-        if (coop::npc_sync::IsAllowlistedClass(cls)) unsettled += TailTerm_(obj, true);
-        else if (ue_wrap::prop::IsClassKeyedInteractable(cls)) unsettled += TailTerm_(obj, false);
+        if (coop::npc_sync::IsAllowlistedClass(cls)) unsettled += TailTerm_(obj, true, mirrors);
+        else if (ue_wrap::prop::IsClassKeyedInteractable(cls)) unsettled += TailTerm_(obj, false, mirrors);
     }
     return unsettled;
 }

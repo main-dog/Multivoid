@@ -3,6 +3,8 @@
 // place. The design and the bounds are in the header.
 
 #include "coop/player/death_revive.h"
+#include "coop/player/travel_recovery.h"
+#include "ue_wrap/engine/world_identity.h"
 
 #include "coop/config/config.h"
 #include "coop/net/session.h"
@@ -228,6 +230,46 @@ bool ClearBlackScreen() {
     return allOff;
 }
 
+// Detach or destroy any lingering gameover_C overlays/actors left behind when an ending's menu
+// travel was refused (e.g. theEvil_C / ui_badSun_C / "The end is near"). Returns true when no
+// live gameover_C remains on the viewport (or when none exists).
+bool ClearGameOverOverlays() {
+    if (!OI::IsSeeded() || OI::DrainAll() == SIZE_MAX) return false;
+    void* cls = OI::ClassByName(L"gameover_C");
+    if (!cls) return true;
+    std::vector<void*> objs;
+    OI::ForEachInstance(cls, [](void* ctx, void* obj, int32_t) {
+        if (!R::NameStartsWith(R::NameOf(obj), L"Default__"))
+            static_cast<std::vector<void*>*>(ctx)->push_back(obj);
+    }, &objs);
+    if (objs.empty()) return true;
+    void* const userWidgetCls = OI::ClassByName(P::name::UserWidgetClass);
+    const bool isWidget = userWidgetCls && R::IsDescendantOfAny(cls, &userWidgetCls, 1);
+    void* const actorCls = OI::ClassByName(P::name::ActorClass);
+    const bool isActor = actorCls && R::IsDescendantOfAny(cls, &actorCls, 1);
+    void* const world = ue_wrap::world_identity::CurrentWorld();
+    bool allClear = true;
+    for (void* obj : objs) {
+        if (!obj || !R::IsLive(obj)) continue;
+        if (isWidget) {
+            bool inViewport = false;
+            if (!ReadInViewport(obj, inViewport)) {
+                allClear = false;
+                continue;
+            }
+            if (!inViewport) continue;
+            CallNoArgs(obj, g_verbs.removeFromParent);
+            if (!ReadInViewport(obj, inViewport) || inViewport) allClear = false;
+        } else if (isActor && world && ue_wrap::world_identity::WorldOf(obj) == world) {
+            if (E::DestroyActor(obj))
+                UE_LOGI("death_revive: destroyed lingering gameover_C actor %p", obj);
+            else
+                allClear = false;
+        }
+    }
+    return allClear;
+}
+
 // The one-way writes a cancelled run-ending leaves behind. In the August build the cut was at
 // `OpenLevel`, so `lib_C::loadLevel` had already run and its four writes had to be undone here.
 // The cut is now the `loadLevel` body itself, so those writes never happen: the menu prep
@@ -394,6 +436,7 @@ bool RunRevive(coop::net::Session& session, void* pawn) {
     // 1. The black screen, first because it is what the player is staring at; removing it does not
     //    perturb the chain.
     const bool blackCleared = ClearBlackScreen();
+    ClearGameOverOverlays();
 
     // 1b. The damage indicator: an artifact the travel used to dispose of. Best-effort.
     float redBefore = 0.f;
@@ -492,8 +535,10 @@ int g_screenCleanupLeft = 0;
 // The black screen a peer's puppet's false death left on this viewport: its own window, so this
 // machine's revive state is never touched by it.
 std::atomic<bool> g_puppetResidue{false};
-std::atomic<bool> g_travelResidue{false};
+TravelRecovery g_travelRecovery;
+std::atomic<uint64_t> g_lastReviveDoneMs{0};
 int g_puppetBlackLeft = 0;
+
 
 // What covers the view after a revive, logged at the screen cleanup's end and again 5 s later: a field client's
 // screen stayed black after repeated deaths while every cleanup read clear, and the drill never reproduced it. It
@@ -518,9 +563,10 @@ void LogScreenCensus(const char* when, bool armSecond) {
 // class up per artifact.
 bool TickScreenCleanup() {
     const bool black = ClearBlackScreen();
+    const bool gameOver = ClearGameOverOverlays();
     const float red = ClearDamageIndicator();
     const float bloodActors = ExpireBloodLoss();
-    return black && red <= 0.f && bloodActors <= 0.f;
+    return black && gameOver && red <= 0.f && bloodActors <= 0.f;
 }
 
 // The failure exit. The flee's teardown includes Session::Stop, which is exactly what stands the
@@ -553,6 +599,21 @@ long long ArmReadyAfterPawnMs() { return g_armReadyAfterPawnMs.load(std::memory_
 
 void NoteRunEndCancelled(void* author, const wchar_t* authorClass, bool authorIsLocalPawn) {
     (void)author;
+    if (g_revivePending.load(std::memory_order_acquire)) {
+        UE_LOGI("death_revive: coalesced duplicate run-ending from %ls (revive already pending)",
+                authorClass ? authorClass : L"(unrecorded)");
+        return;
+    }
+    if (!authorIsLocalPawn) {
+        const uint64_t lastDone = g_lastReviveDoneMs.load(std::memory_order_acquire);
+        if (lastDone != 0 && (::GetTickCount64() - lastDone) < 1500) {
+            UE_LOGI("death_revive: coalesced follow-up run-ending from %ls (+%llu ms after revive; "
+                    "double-quit guard)",
+                    authorClass ? authorClass : L"(unrecorded)",
+                    static_cast<unsigned long long>(::GetTickCount64() - lastDone));
+            return;
+        }
+    }
     g_pendingAuthorClass = authorClass ? authorClass : L"";
     g_pendingAuthorIsLocalPawn = authorIsLocalPawn;
     g_revivePending.store(true, std::memory_order_release);
@@ -563,7 +624,9 @@ void NoteRunEndCancelled(void* author, const wchar_t* authorClass, bool authorIs
 }
 
 void NotePeerPuppetRunEndCancelled() { g_puppetResidue.store(true, std::memory_order_release); }
-void NoteSubLevelTravelRefused() { g_travelResidue.store(true, std::memory_order_release); }
+void NoteSubLevelTravelRefused(bool localClip) {
+    g_travelRecovery.Request(ue_wrap::world_identity::Generation(), localClip);
+}
 
 void OnSessionStart() {
     // Not the game thread (see the window's own note): every field it touches here is atomic.
@@ -575,8 +638,10 @@ void OnSessionStart() {
     g_revivePending.store(false, std::memory_order_release);
     g_cancelAtMsAtomic.store(0, std::memory_order_release);
     g_puppetResidue.store(false, std::memory_order_release);
-    g_travelResidue.store(false, std::memory_order_release);
+    g_travelRecovery.Reset();
+    g_lastReviveDoneMs.store(0, std::memory_order_release);
     g_puppetBlackLeft = 0;
+
     g_wasDead = false;
     g_reviveRanThisDeath = false;
     g_lastReviveOk = false;
@@ -677,10 +742,27 @@ void Tick(coop::net::Session& session, void* localPawn) {
     }
     if (haveState) g_wasDead = dead;
 
-    // A refused sub-level travel: clear pause and its black screen.
-    if (g_travelResidue.exchange(false, std::memory_order_acq_rel)) {
-        g_puppetBlackLeft = kScreenCleanupTicks;
-        ClearRunEndPause();
+    const auto recovery = g_travelRecovery.Next(ue_wrap::world_identity::Generation(),
+                                                 kScreenCleanupTicks, kScreenCleanupStride);
+    if (recovery != TravelRecovery::Action::None) {
+        const bool blackOk = ClearBlackScreen();
+        const bool gameOverOk = ClearGameOverOverlays();
+        if (blackOk && gameOverOk) g_travelRecovery.ScreenClear();
+        else if (!g_travelRecovery.Waiting())
+            UE_LOGW("death_revive: travel overlays still not clear (black=%d gameover=%d)", blackOk, gameOverOk);
+
+        if (recovery != TravelRecovery::Action::RetryScreen) {
+            ClearRunEndPause();
+            const bool rescue = recovery == TravelRecovery::Action::Rescue;
+            bool woke = false, teleOk = false;
+            if (rescue && haveState && !dead && R::IsLive(localPawn)) {
+                woke = E::ForceMainPlayerWakeup(localPawn);
+                const auto target = coop::shelter_spot::Choose(localPawn);
+                teleOk = coop::teleport_client::ApplyLocally({target.x, target.y, target.z, 0.f, 0.f, 0.f});
+            }
+            UE_LOGI("death_revive: refused sub-level travel recovery (localClip=%d) -- blackClr=%d gameoverClr=%d woke=%d tele=%d",
+                    rescue, blackOk, gameOverOk, woke, teleOk);
+        }
     }
     // A peer's puppet's refused run-ending: only its black screen, retried on the cleanup stride.
     if (g_puppetResidue.exchange(false, std::memory_order_acq_rel)) g_puppetBlackLeft = kScreenCleanupTicks;
@@ -708,7 +790,10 @@ void Tick(coop::net::Session& session, void* localPawn) {
         g_revivePending.store(false, std::memory_order_release);
         g_reviveRanThisDeath = true;
         g_lastReviveOk = RunRevive(session, localPawn);
-        if (g_lastReviveOk) coop::revive_protection::Begin(localPawn);
+        if (g_lastReviveOk) {
+            g_lastReviveDoneMs.store(::GetTickCount64(), std::memory_order_release);
+            coop::revive_protection::Begin(localPawn);
+        }
         if (g_lastReviveOk) {
             g_armed.store(false, std::memory_order_release);
             g_cancelAtMs = 0;

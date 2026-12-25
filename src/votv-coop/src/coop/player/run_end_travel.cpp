@@ -33,6 +33,7 @@
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
 #include "ue_wrap/core/script_gate.h"
+#include "ue_wrap/core/ufunction_hook.h"
 #include "ue_wrap/engine/world_identity.h"
 #include "ue_wrap/facts/function_row.h"
 #include "ue_wrap/world/world_singleton.h"
@@ -47,6 +48,7 @@ namespace {
 
 namespace R  = ue_wrap::reflection;
 namespace sg = ue_wrap::script_gate;
+namespace UH = ue_wrap::ufunction_hook;
 
 // The single travel author in the game: lib_C::loadLevel. A NAME watch rather than an exact one,
 // because `lib_C` is a BlueprintFunctionLibrary whose class loads with the first level and whose
@@ -55,6 +57,9 @@ UE_FACT_FN(kRowLoadLevel, "run_end_travel", nullptr, L"loadLevel", AnyClass);
 constexpr int kLoadLevelTag = 0x52554E45;  // 'RUNE'
 UE_FACT_FN(kRowGetEvent, "run_end_travel", L"lib_C", L"getEvent", Declared);
 constexpr int kGetEventTag = 0x52554E47;   // 'RUNG'
+UE_FACT_FN(kRowLibEnd, "run_end_travel", L"lib_C", L"end", Declared);
+constexpr int kLibEndTag = 0x52554E44;     // 'RUND'
+UE_FACT_FN(kRowQuitGame, "run_end_travel", L"KismetSystemLibrary", L"QuitGame", Declared);
 
 // The level every run-ending travel names, and the main gameplay map.
 constexpr const wchar_t* kMenuLevel = L"menu";
@@ -72,10 +77,16 @@ constexpr const wchar_t* kQuitAuthorClass = L"ui_menu_C";
 std::atomic<coop::net::Session*> g_session{nullptr};
 std::atomic<bool> g_watchInstalled{false};
 std::atomic<bool> g_getEventWatchInstalled{false};
+std::atomic<bool> g_endWatchInstalled{false};
 // The watch is REGISTERED (above) and then goes LIVE when the gate resolves its name. One-way: a
 // resolved watch does not come undone. Atomic because Install may be called off the game thread.
 std::atomic<bool> g_seamLive{false};
 std::atomic<bool> g_getEventSeamLive{false};
+std::atomic<bool> g_endSeamLive{false};
+std::atomic<bool> g_quitHookInstalled{false};
+std::atomic<bool> g_quitHookFailed{false};
+int32_t           g_quitWorldCtxOff = -1;
+std::atomic<bool> g_playerExitStopped{false};
 
 // NEITHER AUTHOR CLASS IS RESOLVED AHEAD OF THE QUESTION, and that is the whole of this seam's
 // readiness. Both are compared BY NAME against an object that is in front of us -- the function's
@@ -92,6 +103,10 @@ std::atomic<bool> g_getEventSeamLive{false};
 std::atomic<unsigned long long> g_seen{0};
 std::atomic<unsigned long long> g_menuSeen{0};
 std::atomic<unsigned long long> g_cancelled{0};
+std::atomic<unsigned long long> g_endSeen{0};
+std::atomic<unsigned long long> g_endCancelled{0};
+std::atomic<unsigned long long> g_quitSeen{0};
+std::atomic<unsigned long long> g_quitCancelled{0};
 
 // Rate latch for the sub-level lines: a trigger volume can fire its travel more than once.
 unsigned long long g_subLevelLogged = 0;
@@ -121,7 +136,8 @@ bool IsTripAuthor(void* author) {
 
 void RefuseSubLevelTravel(const R::FName& level, void* author) {
     g_cancelled.fetch_add(1, std::memory_order_relaxed);
-    coop::death_revive::NoteSubLevelTravelRefused();
+    const bool isLocalClip = author && author == coop::players::Registry::Get().Local();
+    coop::death_revive::NoteSubLevelTravelRefused(isLocalClip);
     const unsigned long long n = ++g_subLevelLogged;
     const bool say = n <= 8 || (n % 50) == 0;
     if (say)
@@ -191,6 +207,14 @@ void EndSessionAtDecision(const char* what) {
     });
 }
 
+void StopSessionOnceForPlayerExit(coop::net::Session* s, const char* via) {
+    if (g_playerExitStopped.exchange(true, std::memory_order_acq_rel)) return;
+    if (s && s->running()) {
+        UE_LOGI("run_end_travel: player Exit (%s) -- stopping session cleanly before process exits", via);
+        s->Stop();
+    }
+}
+
 // The verdict, at the body's entry, on the game thread (the gate skips and counts any off-thread
 // match). Every early Run is the fail-closed direction the death arc chose: a player who reaches
 // the menu is recoverable, a player stranded in a world we refused to leave is not.
@@ -229,6 +253,19 @@ sg::Verdict OnLoadLevelPre(const sg::Call& call) {
     const R::FName level = *reinterpret_cast<const R::FName*>(call.locals + sLevelOff);
     void* author = *reinterpret_cast<void* const*>(call.locals + sAuthorOff);
 
+    // A peer's puppet is a mainPlayer_C too, and its own graph runs here: check it BEFORE
+    // distinguishing menu vs sub-level travel so a puppet can never trigger either one.
+    if (author && author != coop::players::Registry::Get().Local() &&
+        coop::players::Registry::Get().IsPuppet(author)) {
+        g_cancelled.fetch_add(1, std::memory_order_relaxed);
+        UE_LOGW("run_end_travel: REFUSED lib_C::loadLevel(\"%ls\") authored by a peer's puppet "
+                "(slot %u) -- its run did not end on this machine; nothing is revived here",
+                R::ToString(level).c_str(),
+                static_cast<unsigned>(coop::players::Registry::Get().PeerIdOfActor(author)));
+        coop::death_revive::NotePeerPuppetRunEndCancelled();
+        return sg::Verdict::Cancel;
+    }
+
     if (!R::NameEquals(level, kMenuLevel)) {
         // Authorized synchronized group area travel (untitled_1 <-> sl_caves) passes through.
         const std::wstring levelStr = R::ToString(level);
@@ -247,20 +284,6 @@ sg::Verdict OnLoadLevelPre(const sg::Call& call) {
         return sg::Verdict::Run;
     }
     g_menuSeen.fetch_add(1, std::memory_order_relaxed);
-
-    // A peer's puppet is a mainPlayer_C too, and its own graph runs here: a false death on the copy --
-    // fire only this machine shows, a hit no impact cancel saw -- reaches the same travel. Nothing of
-    // this machine's run ended, so the travel is refused whatever the revive can do, and this
-    // machine's player is not revived: only the black screen the copy's chain put up is cleared.
-    if (author && author != coop::players::Registry::Get().Local() &&
-        coop::players::Registry::Get().IsPuppet(author)) {
-        g_cancelled.fetch_add(1, std::memory_order_relaxed);
-        UE_LOGW("run_end_travel: REFUSED lib_C::loadLevel(\"menu\") authored by a peer's puppet "
-                "(slot %u) -- its run did not end on this machine; nothing is revived here",
-                static_cast<unsigned>(coop::players::Registry::Get().PeerIdOfActor(author)));
-        coop::death_revive::NotePeerPuppetRunEndCancelled();
-        return sg::Verdict::Cancel;
-    }
 
     const Judgement v = JudgeMenuTravel(author);
     if (v != Judgement::Cancel) {
@@ -327,6 +350,88 @@ sg::Verdict OnGetEventPre(const sg::Call& call) {
     return sg::Verdict::Cancel;
 }
 
+sg::Verdict OnLibEndPre(const sg::Call& call) {
+    g_endSeen.fetch_add(1, std::memory_order_relaxed);
+    void* worldCtx = nullptr;
+    if (call.function && call.locals) {
+        static void*   sFn = nullptr;
+        static int32_t sCtxOff = -1;
+        if (call.function != sFn) {
+            sFn = call.function;
+            sCtxOff = R::FindParamOffset(call.function, L"__WorldContext");
+        }
+        if (sCtxOff >= 0)
+            worldCtx = *reinterpret_cast<void* const*>(call.locals + sCtxOff);
+    }
+    void* author = nullptr;
+    if (IsOrDerivesFromNamed(call.callerObject, kQuitAuthorClass)) author = call.callerObject;
+    else if (IsOrDerivesFromNamed(worldCtx, kQuitAuthorClass)) author = worldCtx;
+    else author = worldCtx ? worldCtx : call.callerObject;
+
+    if (author && author != coop::players::Registry::Get().Local() &&
+        coop::players::Registry::Get().IsPuppet(author)) {
+        g_endCancelled.fetch_add(1, std::memory_order_relaxed);
+        UE_LOGW("run_end_travel: REFUSED lib_C::end authored by a peer's puppet (slot %u)",
+                static_cast<unsigned>(coop::players::Registry::Get().PeerIdOfActor(author)));
+        coop::death_revive::NotePeerPuppetRunEndCancelled();
+        return sg::Verdict::Cancel;
+    }
+
+    const Judgement j = JudgeQuitCall(author);
+    auto* s = g_session.load(std::memory_order_acquire);
+    if (j == Judgement::RunNoSession) return sg::Verdict::Run;
+    if (j == Judgement::RunPlayerAsked || j == Judgement::RunNoRevive) {
+        StopSessionOnceForPlayerExit(s, j == Judgement::RunPlayerAsked ? "lib_C::end/player" : "lib_C::end/no-revive");
+        return sg::Verdict::Run;
+    }
+    const std::wstring cls = R::ClassNameOf(author);
+    const bool isLocalPawn = author && author == coop::players::Registry::Get().Local();
+    g_endCancelled.fetch_add(1, std::memory_order_relaxed);
+    UE_LOGW("run_end_travel: REFUSED lib_C::end authored by %ls%s -- keeping coop session alive and reviving",
+            cls.c_str(), isLocalPawn ? " (local pawn)" : "");
+    coop::death_revive::NoteRunEndCancelled(author, cls.c_str(), isLocalPawn);
+    coop::evil_ending::OnRunEndRefused();
+    return sg::Verdict::Cancel;
+}
+
+sg::Verdict OnQuitGamePre(void* /*context*/, void* sourceObject, const uint8_t* parms) {
+    g_quitSeen.fetch_add(1, std::memory_order_relaxed);
+    if (g_playerExitStopped.load(std::memory_order_acquire)) return sg::Verdict::Run;
+    void* worldCtx = (parms && g_quitWorldCtxOff >= 0)
+                         ? *reinterpret_cast<void* const*>(parms + g_quitWorldCtxOff)
+                         : nullptr;
+    void* author = nullptr;
+    if (IsOrDerivesFromNamed(sourceObject, kQuitAuthorClass)) author = sourceObject;
+    else if (IsOrDerivesFromNamed(worldCtx, kQuitAuthorClass)) author = worldCtx;
+    else if (sourceObject && !IsOrDerivesFromNamed(sourceObject, kTravelAuthorClass)) author = sourceObject;
+    else author = worldCtx ? worldCtx : sourceObject;
+
+    if (author && author != coop::players::Registry::Get().Local() &&
+        coop::players::Registry::Get().IsPuppet(author)) {
+        g_quitCancelled.fetch_add(1, std::memory_order_relaxed);
+        UE_LOGW("run_end_travel: REFUSED QuitGame authored by a peer's puppet (slot %u)",
+                static_cast<unsigned>(coop::players::Registry::Get().PeerIdOfActor(author)));
+        coop::death_revive::NotePeerPuppetRunEndCancelled();
+        return sg::Verdict::Cancel;
+    }
+
+    const Judgement j = JudgeQuitCall(author);
+    auto* s = g_session.load(std::memory_order_acquire);
+    if (j == Judgement::RunNoSession) return sg::Verdict::Run;
+    if (j == Judgement::RunPlayerAsked || j == Judgement::RunNoRevive) {
+        StopSessionOnceForPlayerExit(s, j == Judgement::RunPlayerAsked ? "QuitGame/player" : "QuitGame/no-revive");
+        return sg::Verdict::Run;
+    }
+    const std::wstring cls = R::ClassNameOf(author);
+    const bool isLocalPawn = author && author == coop::players::Registry::Get().Local();
+    g_quitCancelled.fetch_add(1, std::memory_order_relaxed);
+    UE_LOGW("run_end_travel: REFUSED QuitGame authored by %ls%s -- keeping coop session alive and reviving",
+            cls.c_str(), isLocalPawn ? " (local pawn)" : "");
+    coop::death_revive::NoteRunEndCancelled(author, cls.c_str(), isLocalPawn);
+    coop::evil_ending::OnRunEndRefused();
+    return sg::Verdict::Cancel;
+}
+
 }  // namespace
 
 // An unknown author is REFUSED rather than allowed, and the direction is deliberate: being wrong
@@ -350,6 +455,16 @@ Judgement JudgeMenuTravel(void* author) {
     return Judgement::Cancel;
 }
 
+Judgement JudgeQuitCall(void* author) {
+    auto* s = g_session.load(std::memory_order_acquire);
+    if (!s || !s->running()) return Judgement::RunNoSession;
+    if (ue_wrap::world_identity::CurrentWorldKind() != ue_wrap::world_identity::WorldKind::Gameplay)
+        return Judgement::RunPlayerAsked;
+    if (IsOrDerivesFromNamed(author, kQuitAuthorClass)) return Judgement::RunPlayerAsked;
+    if (!coop::death_revive::ReviveAvailable()) return Judgement::RunNoRevive;
+    return Judgement::Cancel;
+}
+
 // Our own leave never reaches this seam: `net_pump`'s flee calls `mainGamemode_C::transition`
 // directly (`ue_wrap::engine::ReturnToMainMenu`), one hop past `loadLevel`. A future lane that
 // wants to leave through `loadLevel` needs an allow path here, not a special case at its call
@@ -364,7 +479,8 @@ void Install(coop::net::Session* session) {
     // per-frame game-thread tick, which runs at the menu too, costs one reflected call per frame
     // while the name is pending, and stops for good once the watch is live.
     if (!g_seamLive.load(std::memory_order_acquire) ||
-        !g_getEventSeamLive.load(std::memory_order_acquire)) {
+        !g_getEventSeamLive.load(std::memory_order_acquire) ||
+        !g_endSeamLive.load(std::memory_order_acquire)) {
         sg::ResolvePendingNames();
         if (!g_seamLive.load(std::memory_order_acquire) &&
             sg::NameWatchLive(kRowLoadLevel, kLoadLevelTag)) {
@@ -377,6 +493,12 @@ void Install(coop::net::Session* session) {
             g_getEventSeamLive.store(true, std::memory_order_release);
             UE_LOGI("run_end_travel: the watch on lib_C::%ls is LIVE -- pause menu quit/exit "
                     "works during active events in coop", kRowGetEvent.Name());
+        }
+        if (!g_endSeamLive.load(std::memory_order_acquire) &&
+            sg::NameWatchLive(kRowLibEnd, kLibEndTag)) {
+            g_endSeamLive.store(true, std::memory_order_release);
+            UE_LOGI("run_end_travel: the watch on lib_C::%ls is LIVE -- game-authored process "
+                    "exits are refused in coop", kRowLibEnd.Name());
         }
     }
     if (!g_watchInstalled.load(std::memory_order_acquire)) {
@@ -394,6 +516,28 @@ void Install(coop::net::Session* session) {
             g_getEventWatchInstalled.store(true, std::memory_order_release);
             UE_LOGI("run_end_travel: watching lib_C::%ls at the script-body gate for pause menu "
                     "quit/exit bypass", kRowGetEvent.Name());
+        }
+    }
+    if (!g_endWatchInstalled.load(std::memory_order_acquire)) {
+        if (sg::WatchName(kRowLibEnd, kLibEndTag, &OnLibEndPre, nullptr)) {
+            g_endWatchInstalled.store(true, std::memory_order_release);
+            UE_LOGI("run_end_travel: watching lib_C::%ls at the script-body gate", kRowLibEnd.Name());
+        }
+    }
+    if (!g_quitHookInstalled.load(std::memory_order_acquire) &&
+        !g_quitHookFailed.load(std::memory_order_acquire) &&
+        sg::IsInstalled()) {
+        const auto r = ue_wrap::facts::Resolve(kRowQuitGame);
+        if (r) {
+            if (UH::InstallPreHook(r, &OnQuitGamePre, /*armed=*/true)) {
+                g_quitWorldCtxOff = R::FindParamOffset(r.Fn(), L"WorldContextObject");
+                g_quitHookInstalled.store(true, std::memory_order_release);
+                UE_LOGI("run_end_travel: pre-hook on KismetSystemLibrary::QuitGame LIVE (WorldContextObject=%d)",
+                        g_quitWorldCtxOff);
+            } else {
+                g_quitHookFailed.store(true, std::memory_order_release);
+                UE_LOGW("run_end_travel: pre-hook on KismetSystemLibrary::QuitGame failed to install");
+            }
         }
     }
 }
@@ -429,14 +573,25 @@ void OnSessionStart() {
     g_seen.store(0, std::memory_order_relaxed);
     g_menuSeen.store(0, std::memory_order_relaxed);
     g_cancelled.store(0, std::memory_order_relaxed);
+    g_endSeen.store(0, std::memory_order_relaxed);
+    g_endCancelled.store(0, std::memory_order_relaxed);
+    g_quitSeen.store(0, std::memory_order_relaxed);
+    g_quitCancelled.store(0, std::memory_order_relaxed);
+    g_playerExitStopped.store(false, std::memory_order_release);
     g_subLevelLogged = 0;
     g_saidNoRevive = false;
     g_saidNoParams = false;
 }
 
 bool WatchInstalled() { return g_watchInstalled.load(std::memory_order_acquire); }
+bool EndWatchLive() { return g_endSeamLive.load(std::memory_order_acquire); }
+bool QuitHookInstalled() { return g_quitHookInstalled.load(std::memory_order_acquire); }
 unsigned long long TravelsSeen() { return g_seen.load(std::memory_order_relaxed); }
 unsigned long long MenuTravelsSeen() { return g_menuSeen.load(std::memory_order_relaxed); }
 unsigned long long TravelsCancelled() { return g_cancelled.load(std::memory_order_relaxed); }
+unsigned long long EndCallsSeen() { return g_endSeen.load(std::memory_order_relaxed); }
+unsigned long long EndCallsCancelled() { return g_endCancelled.load(std::memory_order_relaxed); }
+unsigned long long QuitCallsSeen() { return g_quitSeen.load(std::memory_order_relaxed); }
+unsigned long long QuitCallsCancelled() { return g_quitCancelled.load(std::memory_order_relaxed); }
 
 }  // namespace coop::player::run_end_travel
