@@ -544,6 +544,7 @@ inline constexpr RefFn kRefFns[] = {
     {L"rorgraf_c", L"move", L"rorgraf_c.move", 0x6a2d5d90ab51fa2dull, 0x836e93273748334eull},
     {L"rufus_skeleton_animblueprint_c", L"blueprintupdateanimation", L"rufus_skeleton_animblueprint_c.blueprintupdateanimation", 0x86ca63c8a831a98full, 0xf4ab9b5d37adac21ull},
     {L"save_main_c", L"save", L"save_main_c.save", 0x6a2d5d90ab51fa2dull, 0x5914e4a466e11a9bull},
+    {L"save_metadata_c", L"savemetadata", L"save_metadata_c.savemetadata", 0x210f678505122317ull, 0x71ea5eb63f43b9b0ull},
     {L"saveslot_c", L"getsigobj", L"saveslot_c.getsigobj", 0xf2995c4e0018cec8ull, 0x51d3c9e576bea6f0ull},
     {L"saveslot_c", L"save", L"saveslot_c.save", 0xd11be0f34cb6b7ceull, 0x3b556de618791153ull},
     {L"serverbox_c", L"actionoptionindex", L"serverbox_c.actionoptionindex", 0x5a7351a33bbf62a6ull, 0xd8e4908ff087a748ull},

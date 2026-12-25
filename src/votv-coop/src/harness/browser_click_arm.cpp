@@ -4,6 +4,7 @@
 #include "harness/browser_click_arm.h"
 
 #include "ui/server_browser_surface.h"  // which browser this session uses
+#include "coop/config/config.h"
 #include "coop/net/master_slots.h"
 #include "coop/session/session_manager.h"
 #include "ue_wrap/core/log.h"
@@ -45,24 +46,27 @@ void FireFromEnv() {
     }
     // HostWithSave: the harness loads the save (or starts the new game), then hosts and announces to the
     // chosen master.
-    char hsEnv[64] = {};
-    if (::GetEnvironmentVariableA("VOTVCOOP_TEST_HOST_SAVE", hsEnv, sizeof(hsEnv)) > 0 && hsEnv[0]) {
+    coop::session::HostMode mode{};
+    if (coop::config::ReadEnv("VOTVCOOP_TEST_HOST_DIRECT") == "1")
+        mode = {coop::session::Reachability::Direct, false};
+    const auto hsEnv = coop::config::ReadEnv("VOTVCOOP_TEST_HOST_SAVE");
+    if (!hsEnv.empty()) {
         coop::session_manager::SaveChoice c;
         c.newGame = false;
         c.slot = hsEnv;
         coop::session_manager::HostWithSave(c, "Test Host", /*locked=*/false, /*password=*/"", coop::session_manager::kLobbyPlayersMax,
-            coop::net::master_slots::Selected().url);
-        UE_LOGI("harness: VOTVCOOP_TEST_HOST_SAVE=%s -- fired a picker HOST-WITH-SAVE (load existing, test)", hsEnv);
+            coop::net::master_slots::Selected().url, mode);
+        UE_LOGI("harness: VOTVCOOP_TEST_HOST_SAVE=%s -- fired a picker HOST-WITH-SAVE (load existing, test)", hsEnv.c_str());
     }
-    char hnEnv[64] = {};
-    if (::GetEnvironmentVariableA("VOTVCOOP_TEST_HOST_NEW", hnEnv, sizeof(hnEnv)) > 0 && hnEnv[0]) {
+    const auto hnEnv = coop::config::ReadEnv("VOTVCOOP_TEST_HOST_NEW");
+    if (!hnEnv.empty()) {
         coop::session_manager::SaveChoice c;
         c.newGame = true;
         c.newName = hnEnv;
         c.mode = 0;  // story
         coop::session_manager::HostWithSave(c, "Test Host", /*locked=*/false, /*password=*/"", coop::session_manager::kLobbyPlayersMax,
-            coop::net::master_slots::Selected().url);
-        UE_LOGI("harness: VOTVCOOP_TEST_HOST_NEW=%s -- fired a picker HOST-WITH-SAVE (new story game, test)", hnEnv);
+            coop::net::master_slots::Selected().url, mode);
+        UE_LOGI("harness: VOTVCOOP_TEST_HOST_NEW=%s -- fired a picker HOST-WITH-SAVE (new story game, test)", hnEnv.c_str());
     }
 }
 

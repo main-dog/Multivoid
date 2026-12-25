@@ -6,6 +6,7 @@
 #include "harness/session_runtime.h"
 
 #include "coop/config/config.h"
+#include "coop/text/utf8_codec.h"
 #include "coop/items/player_inventory_sync.h"
 #include "coop/net/end_reason.h"
 #include "coop/net/ice_policy.h"   // a host's policy refusal, before its world loads
@@ -153,7 +154,10 @@ bool BootStorySaveBlocking(bool forceFresh, const wchar_t* slotOverride, int for
     } else {
         // VOTVCOOP_SAVE rides the row inside ResolveString.
         std::string slotA = cfg::ResolveString(coop::config_registry::rows::save);
-        slot.assign(slotA.begin(), slotA.end());  // ASCII slot name
+        if (!freshBoot && !coop::text::FromUtf8Strict(slotA.data(), slotA.size(), &slot)) {
+            UE_LOGE("harness: invalid UTF-8 in save name");
+            return false;
+        }
     }
     if (freshBoot) {
         UE_LOGI("harness: target FRESH New Game (blank save) in mode %d (%s)", freshMode,
@@ -343,7 +347,13 @@ void DriveHostBootIfPending() {
     }
     auto b = std::make_shared<Boot>();
     b->ph = std::move(pending);
-    if (!b->ph.save.newGame) b->slot.assign(b->ph.save.slot.begin(), b->ph.save.slot.end());  // ASCII
+    const auto& name = b->ph.save.newGame ? b->ph.save.newName : b->ph.save.slot;
+    if (!coop::text::FromUtf8Strict(name.data(), name.size(), &b->slot) || b->slot.empty()) {
+        coop::session_manager::EndHostedLobby();
+        coop::join_progress::Reset();
+        coop::session_manager::SetHostStatus("Host failed: invalid save name");
+        return;
+    }
     b->created = !b->ph.save.newGame;  // existing save: nothing to create
 
     const std::string newGameWhat =
@@ -356,22 +366,22 @@ void DriveHostBootIfPending() {
         b->st.store(0);
         GT::Post([b] {
             if (b->ph.save.newGame && !b->created) {
-                std::wstring wname(b->ph.save.newName.begin(), b->ph.save.newName.end());
+                const std::wstring& wname = b->slot;
+                const auto prepare = coop::player_profile_store::PrepareNewSlot;
                 std::wstring outSlot;
                 // The choice decides: a name the player typed keeps the exact primitive and its
                 // refusal; a derived name is disambiguated, since no human is there to be told it
                 // was taken.
                 const bool created =
                     b->ph.save.nameIsDerived
-                        ? ue_wrap::save_browser::CreateNamedSaveUnique(wname, b->ph.save.mode, outSlot)
-                        : ue_wrap::save_browser::CreateNamedSave(wname, b->ph.save.mode, outSlot);
+                        ? ue_wrap::save_browser::CreateNamedSaveUnique(wname, b->ph.save.mode, outSlot, prepare)
+                        : ue_wrap::save_browser::CreateNamedSave(wname, b->ph.save.mode, outSlot, prepare);
                 if (!created) { b->st.store(3); return; }
+                // The deleted world may have had the same name in this menu session.
+                ue_wrap::engine::ResetCachedSave();
                 b->slot = outSlot;
                 b->created = true;
                 UE_LOGI("harness: host-with-save created + persisted new save '%ls'", b->slot.c_str());
-                // The name was free on disk, which a deleted save's name is too: what its players
-                // left beside it belongs to no world, least of all to this new one.
-                coop::player_profile_store::ForgetSlot(b->slot);
             }
             if (b->slot.empty()) { b->st.store(3); return; }
             const bool inGame = ue_wrap::engine::LoadStorySave(b->slot.c_str());

@@ -5,6 +5,7 @@
 #include "ui/server_browser.h"
 #include "coop/session/join_progress.h"
 #include "coop/config/config.h"
+#include "coop/text/utf8_codec.h"
 #include "coop/config/config_registry.h"
 #include "coop/net/protocol.h"   // kDefaultPort -- was reaching it only transitively
 #include "coop/session/host_mode.h"
@@ -75,12 +76,8 @@ coop::session::HostMode HostModeFromPicker() {
 // draw that somehow precedes an Open still prints a true number rather than 0.
 long g_directPort = static_cast<long>(coop::net::kDefaultPort);
 
-// Slot/display names are ASCII; downconvert wide->narrow for ImGui (non-ASCII -> '?').
 std::string W2A(const std::wstring& w) {
-    std::string s;
-    s.reserve(w.size());
-    for (wchar_t c : w) s.push_back(c < 128 ? static_cast<char>(c) : '?');
-    return s;
+    return coop::text::ToUtf8Exact(w);
 }
 
 // Hosting a save of another game version stops at a warning first, as the game's own slot menu

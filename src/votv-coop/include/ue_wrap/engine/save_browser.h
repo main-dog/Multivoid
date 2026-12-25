@@ -42,7 +42,10 @@ bool EnumerateSaves(std::vector<SaveInfo>& out);
 // metadata from the GameInstance's mode. Returns false on a name collision (the folder already
 // exists) or if the save system isn't resolvable. Game thread only. The caller enters gameplay
 // via the SAME path as any existing save: engine::LoadStorySave(outSlot).
-bool CreateNamedSave(const std::wstring& name, uint8_t mode, std::wstring& outSlot);
+// Optional preparation after choosing a free name. Returning false aborts creation.
+using PrepareSlot = bool (*)(const std::wstring&);
+bool CreateNamedSave(const std::wstring& name, uint8_t mode, std::wstring& outSlot,
+                     PrepareSlot prepare = nullptr);
 
 // The same creation, from a BASE name the caller does not need to have checked: probes
 // "<base>", "<base> 2", "<base> 3" ... and creates the first one free.
@@ -57,9 +60,10 @@ bool CreateNamedSave(const std::wstring& name, uint8_t mode, std::wstring& outSl
 // than by a picker filtering its save list: an enumeration a menu is holding can be
 // minutes old, and a name that was free when it was CHOSEN is exactly the failure this
 // closes. Game thread.
-bool CreateNamedSaveUnique(const std::wstring& baseName, uint8_t mode, std::wstring& outSlot);
+bool CreateNamedSaveUnique(const std::wstring& baseName, uint8_t mode, std::wstring& outSlot,
+                           PrepareSlot prepare = nullptr);
 
-// True iff a save folder of that name already exists on disk. Game thread only. Used by the
+// Treat an unreadable destination as occupied. Game thread only. Used by the
 // picker to validate a typed New-Game name live.
 bool SlotExists(const std::wstring& slot);
 

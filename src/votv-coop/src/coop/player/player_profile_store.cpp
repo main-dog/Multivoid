@@ -157,7 +157,7 @@ bool JsonStr(const std::string& doc, const char* key, std::string& out) {
 // Parse one stored file into `outBlob`. Defensive against a hand edit: requires the magic, a
 // parseable hex blob and a matching FNV. False on any failure (the caller tries the .bak); never
 // throws, never returns unverified bytes.
-bool ParseBlobFile(const fs::path& file, std::vector<uint8_t>& outBlob) {
+bool ParseBlobFile(const fs::path& file, std::vector<uint8_t>& outBlob, std::string* verified = nullptr) {
     std::error_code ec;
     if (file.empty() || !fs::exists(file, ec)) return false;
     std::ifstream f(file, std::ios::binary);
@@ -184,6 +184,7 @@ bool ParseBlobFile(const fs::path& file, std::vector<uint8_t>& outBlob) {
         return false;
     }
     outBlob = std::move(blob);
+    if (verified) *verified = std::move(doc);
     return true;
 }
 
@@ -203,10 +204,18 @@ bool ReadFile(const std::string& guid, std::vector<uint8_t>& outBlob) {
 bool WriteFile(const std::string& guid, const std::vector<uint8_t>& blob, const std::string& nickJson) {
     const fs::path file = PlayerFilePath(guid);
     if (file.empty()) return false;
-    std::error_code ec;
-    // Keep the last good file as .bak before overwriting.
-    if (fs::exists(file, ec))
-        fs::copy_file(file, fs::path(file).concat(L".bak"), fs::copy_options::overwrite_existing, ec);
+    // A load may have fallen back to .bak. Never rotate a broken primary over that copy.
+    std::vector<uint8_t> previous;
+    std::string verified;
+    if (ParseBlobFile(file, previous, &verified)) {
+        const auto result = atomic_file::Write(fs::path(file).concat(L".bak"), verified,
+                                              atomic_file::Mode::Replace, atomic_file::Sync::ToDisk);
+        if (!result.ok()) {
+            UE_LOGE("player_profile: backup of '%ls' failed (%s), keeping the primary",
+                    file.c_str(), atomic_file::Describe(result).c_str());
+            return false;
+        }
+    }
     const uint64_t fnv = coop::blob_chunks::Fnv64(blob);
     const long long epoch = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
@@ -243,7 +252,7 @@ bool WriteFile(const std::string& guid, const std::vector<uint8_t>& blob, const 
 // answer: a directory that cannot be asked about is not an absent one, and a listing cut short is
 // not the set. With no slot known for this world (a process never told which file it came from)
 // the lineage is unknown too, so the directory beside the written file is taken as it stands; a
-// save the host picker creates is cleared where it is created (ForgetSlot).
+// save the host picker creates is cleared where it is created (PrepareNewSlot).
 bool FollowWrittenSlot(const std::wstring& written) {
     if (written == g_setSlot) return true;
     const fs::path to = SlotDir(written);
@@ -363,7 +372,7 @@ Found Get(const std::string& guid, std::vector<uint8_t>& outBlob) {
     const fs::path file = PlayerFilePath(guid);
     std::error_code ec;
     const bool onDisk = !file.empty() &&
-                        (fs::exists(file, ec) || fs::exists(fs::path(file).concat(L".bak"), ec));
+                        (fs::exists(file, ec) || ec || fs::exists(fs::path(file).concat(L".bak"), ec) || ec);
     return onDisk ? Found::Unreadable : Found::Absent;
 }
 
@@ -377,16 +386,22 @@ void Quarantine(const std::string& guid) {
         wchar_t suffix[40];
         swprintf(suffix, 40, L".unread-%04u%02u%02u_%02u%02u%02u",
                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-        bool moved = false;
+        bool moved = false, failed = false;
         for (const fs::path& src : {file, fs::path(file).concat(L".bak")}) {
-            std::error_code ec;
-            if (!fs::exists(src, ec)) continue;
-            const fs::path dst = fs::path(src).concat(suffix);
-            fs::rename(src, dst, ec);
-            if (!ec) moved = true;
-            else UE_LOGW("player_profile: could not set aside '%ls' (%s)", src.c_str(), ec.message().c_str());
+            // MoveFileW refuses an existing destination, even across same-second retries.
+            for (unsigned n = 0; ; ++n) {
+                fs::path dst = fs::path(src).concat(suffix);
+                if (n) dst += L"-" + std::to_wstring(n);
+                if (::MoveFileW(src.c_str(), dst.c_str())) { moved = true; break; }
+                const DWORD error = ::GetLastError();
+                if (error == ERROR_FILE_NOT_FOUND) break;
+                if ((error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) && n < 999) continue;
+                failed = true;
+                UE_LOGW("player_profile: could not set aside '%ls' (error %lu)", src.c_str(), error);
+                break;
+            }
         }
-        if (moved) {
+        if (moved && !failed) {
             // Files were preserved under .unread-<stamp>; allow fresh starter kit + future saves (#447).
             g_quarantined.erase(guid);
             UE_LOGW("player_profile: unreadable profile for guid=%s set aside as *.unread-* -- player gets "
@@ -404,20 +419,23 @@ void NoteLegacyFolder() {
     coop::legacy_note::Once(coop::legacy_note::LegacyFile::CoopPlayers, L"coop_players");
 }
 
-size_t ForgetSlot(const std::wstring& slot) {
+bool PrepareNewSlot(const std::wstring& slot) {
     const fs::path dir = SlotDir(slot);
-    size_t removed = 0;
+    if (dir.empty() || slot.back() == L'.' || slot.back() == L' ') return false;
     std::error_code ec;
-    // A listing cut short still names files that are there, and every one of them is a stranger
-    // to a save that was just created: what it did list goes.
-    std::vector<fs::path> files;
-    if (!dir.empty() && fs::is_directory(dir, ec)) ProfileFilesIn(dir, files);
-    for (const fs::path& file : files)
-        if (fs::remove(file, ec)) ++removed;
-    if (removed)
-        UE_LOGI("player_profile: the save '%ls' is new -- %zu profile file(s) a deleted save of that "
-                "name had left beside it removed", slot.c_str(), removed);
-    return removed;
+    if (!fs::exists(dir, ec)) return !ec;
+    if (!fs::is_directory(dir, ec)) return false;
+    const auto recovery = dir.parent_path().parent_path() / L"coop_players_recovery" / slot;
+    fs::create_directories(recovery, ec);
+    if (ec) return false;
+    const auto stamp = std::to_wstring(std::chrono::system_clock::now().time_since_epoch().count());
+    const auto dest = recovery / stamp;
+    if (!::MoveFileW(dir.c_str(), dest.c_str())) {
+        UE_LOGE("player_profile: unable to move old set '%ls' (error %lu)", dir.c_str(), ::GetLastError());
+        return false;
+    }
+    UE_LOGI("player_profile: previous set for '%ls' preserved at '%ls'", slot.c_str(), dest.c_str());
+    return true;
 }
 
 bool AnythingPending() {

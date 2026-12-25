@@ -147,10 +147,10 @@ bool SlotExists(const std::wstring& slot) {
     if (slot.empty()) return false;
     const std::wstring path = save_folder::FolderPath(slot);
     std::error_code ec;
-    return !path.empty() && std::filesystem::exists(std::filesystem::path(path), ec);
+    return path.empty() || std::filesystem::exists(std::filesystem::path(path), ec) || ec;
 }
 
-bool CreateNamedSave(const std::wstring& name, uint8_t mode, std::wstring& outSlot) {
+bool CreateNamedSave(const std::wstring& name, uint8_t mode, std::wstring& outSlot, PrepareSlot prepare) {
     outSlot.clear();
     if (name.empty()) { UE_LOGW("save_browser: CreateNamedSave -- empty name"); return false; }
     if (SlotExists(name)) {
@@ -162,6 +162,10 @@ bool CreateNamedSave(const std::wstring& name, uint8_t mode, std::wstring& outSl
     void* fn = lib ? R::FindFunction(R::ClassOf(lib), L"createSaveSlotTreeDirectory") : nullptr;
     if (!gi || !fn) {
         UE_LOGW("save_browser: CreateNamedSave -- unresolved (gi=%p createSaveSlotTreeDirectory=%p)", gi, fn);
+        return false;
+    }
+    if (prepare && !prepare(name)) {
+        UE_LOGW("save_browser: unable to isolate previous data for '%ls'", name.c_str());
         return false;
     }
     // The game stamps the new metadata's gamemode_type from the GameInstance's mode, which its menu
@@ -182,7 +186,7 @@ bool CreateNamedSave(const std::wstring& name, uint8_t mode, std::wstring& outSl
     return true;
 }
 
-bool CreateNamedSaveUnique(const std::wstring& baseName, uint8_t mode, std::wstring& outSlot) {
+bool CreateNamedSaveUnique(const std::wstring& baseName, uint8_t mode, std::wstring& outSlot, PrepareSlot prepare) {
     outSlot.clear();
     if (baseName.empty()) {
         UE_LOGW("save_browser: CreateNamedSaveUnique -- empty base name");
@@ -195,7 +199,7 @@ bool CreateNamedSaveUnique(const std::wstring& baseName, uint8_t mode, std::wstr
         std::wstring name = baseName;
         if (n > 1) name += L" " + std::to_wstring(n);
         if (SlotExists(name)) continue;
-        return CreateNamedSave(name, mode, outSlot);
+        return CreateNamedSave(name, mode, outSlot, prepare);
     }
     UE_LOGW("save_browser: CreateNamedSaveUnique -- '%ls' and 98 numbered variants all exist", baseName.c_str());
     return false;

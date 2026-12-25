@@ -4,7 +4,10 @@
 
 #include "ue_wrap/core/log.h"
 #include "ue_wrap/core/reflection.h"
+#include "ue_wrap/core/reflection_props.h"
+#include "ue_wrap/core/field_io.h"
 #include "ue_wrap/core/script_gate.h"
+#include "ue_wrap/core/sdk_profile.h"
 #include "ue_wrap/core/sdk_profile_names.h"
 #include "ue_wrap/core/ufunction_hook.h"
 #include "ue_wrap/engine/save_folder.h"
@@ -26,6 +29,31 @@ namespace P = ue_wrap::profile;
 namespace {
 
 UE_FACT_FN(kRowSaveGameCompressed, "save_write", L"CompressedSaveLoadLib", L"SaveGameCompressed", Declared);
+
+UE_FACT_FN(kRowMetadata, "save_write", L"save_metadata_C", L"saveMetadata", Declared);
+
+// In 0.10.0_2 the world save can pass savePath to saveMetadata's saveSlot.
+// That function persists the argument and appends it to Saved/SaveGames/.
+// Convert only a direct child of the actual save root, before either use.
+// Ordinary slot names, backups, area paths and transfer folders are unchanged.
+script_gate::Verdict OnMetadata(const script_gate::Call& c) {
+    if (!c.locals || !c.function || !c.callerFunction) return script_gate::Verdict::Run;
+    for (const auto& p : R::FunctionParams(c.function)) {
+        if (_wcsicmp(p.name.c_str(), L"saveSlot") != 0 || p.type != L"StrProperty" ||
+            p.size != sizeof(R::FString) || p.offset < 0 ||
+            (p.flags & (P::cpf::ReferenceParm | P::cpf::OutParm | P::cpf::ConstParm))) continue;
+        const auto path = field_io::ReadFStringAt(c.locals, p.offset);
+        const auto name = save_folder::SaveNameOf(path.c_str());
+        if (name.empty() || name == L"." || name == L".." || name.find(L':') != std::wstring::npos ||
+            _wcsicmp(save_folder::FolderPath(name).c_str(), path.c_str()) != 0) break;
+        if (!field_io::WriteFStringField(c.locals, p.offset, name))
+            UE_LOGE("save_write_hook: failed to set the metadata slot for '%ls'", name.c_str());
+        else
+            UE_LOGI("save_write_hook: metadata slot normalized to '%ls'", name.c_str());
+        break;
+    }
+    return script_gate::Verdict::Run;
+}
 
 // The world's saves beyond the saveSlot_C container: the area containers, the persistent save and
 // the metadata.
@@ -149,6 +177,8 @@ bool Install() {
         g_done.store(true, std::memory_order_release);
         return false;
     }
+    if (!script_gate::WatchName(kRowMetadata, 0x4D455441, &OnMetadata, nullptr))
+        UE_LOGW("save_write_hook: saveMetadata slot name watch unavailable");
     g_armed = ue_wrap::ufunction_hook::InstallPreHook(fn, &OnPre, /*armed=*/true, &OnDone);
     g_done.store(true, std::memory_order_release);
     if (g_armed)

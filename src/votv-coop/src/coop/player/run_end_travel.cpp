@@ -255,7 +255,9 @@ sg::Verdict OnLoadLevelPre(const sg::Call& call) {
     if (v != Judgement::Cancel) {
         // Only the two that say something about this seam are worth a line per travel: a solo
         // travel is the common case and says nothing, and the two shortfalls latch below.
-        if (v == Judgement::RunPlayerAsked) {
+        if (v == Judgement::RunStartup) {
+            UE_LOGI("run_end_travel: startup disclaimer -> menu, keeping the pending session");
+        } else if (v == Judgement::RunPlayerAsked) {
             UE_LOGI("run_end_travel: allowed lib_C::loadLevel(\"menu\") authored by %ls -- the "
                     "player asked to leave", R::ClassNameOf(author).c_str());
         } else if (v == Judgement::RunNoRevive && !g_saidNoRevive) {
@@ -324,6 +326,11 @@ Judgement JudgeMenuTravel(void* author) {
     // whenever the lane installs, and it refuses nothing without a live session.
     coop::net::Session* s = g_session.load(std::memory_order_acquire);
     if (!s || !s->running()) return Judgement::RunNoSession;
+    // A menu-mode connection can start on preLoad. The native disclaimer then
+    // finishes booting into the menu while save transfer is already in flight.
+    if (IsOrDerivesFromNamed(author, L"ui_disclaimer_C") &&
+        ue_wrap::world_identity::CurrentWorldKind() != ue_wrap::world_identity::WorldKind::Gameplay)
+        return Judgement::RunStartup;
     // The player's own quit reads as a run-ending to everything except this test, and refusing
     // THAT traps them in the world.
     if (IsOrDerivesFromNamed(author, kQuitAuthorClass)) return Judgement::RunPlayerAsked;

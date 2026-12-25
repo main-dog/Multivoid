@@ -55,6 +55,12 @@ void PruneOld(const fs::path& backupRoot) {
         if (!it->is_directory(ec)) continue;
         const std::wstring name = it->path().filename().wstring();
         const bool isPartial = name.size() >= 8 && name.compare(name.size() - 8, 8, kPartialSuffix) == 0;
+        // Only our timestamped directories participate in rotation.
+        const auto stamp = name.substr(0, name.size() - (isPartial ? 8 : 0));
+        if (stamp.size() != 15 || stamp[8] != L'_' ||
+            stamp.find_first_not_of(L"0123456789") != 8 ||
+            stamp.find_first_not_of(L"0123456789", 9) != std::wstring::npos) continue;
+        if (GetFileAttributesW(it->path().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) continue;
         if (isPartial) partial.push_back(it->path());
         else complete.push_back(it->path());
     }
@@ -93,30 +99,50 @@ void BackupSaveOnSessionStart() {
     const std::wstring stamp = TimestampNow();
     const fs::path partialDst = backupRoot / (stamp + L"_partial");
     const fs::path finalDst = backupRoot / stamp;
-    fs::create_directories(partialDst, ec);
-    if (ec) {
+    // Never promote a pre-existing partial snapshot with stale files.
+    if (!fs::create_directories(partialDst, ec)) {
         UE_LOGW("save_guard: cannot create backup dir '%ls' (%s) -- skipping",
                 partialDst.c_str(), ec.message().c_str());
         return;
     }
 
-    // Copy every top-level entry EXCEPT coop_backup itself into _partial first; promote only when
+    // Exclude service data and the backup root. Promote only when
     // every entry succeeded so a failed/full-disk run never displaces complete backups (#446).
     size_t files = 0;
     size_t errors = 0;
     uintmax_t bytes = 0;
-    for (auto it = fs::directory_iterator(src, ec);
-         !ec && it != fs::directory_iterator(); it.increment(ec)) {
-        const fs::path p = it->path();
-        if (p.filename() == L"coop_backup") continue;
+    using Tree = fs::recursive_directory_iterator;
+    for (auto it = Tree(src, ec); !ec && it != Tree(); it.increment(ec)) {
+        const auto& p = it->path();
+        const auto leaf = p.filename().wstring();
+        if ((it.depth() == 0 && !_wcsicmp(leaf.c_str(), L"coop_backup")) ||
+            !_wcsicmp(leaf.c_str(), L"multivoid_identity.key")) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        // Never follow a link into another tree or back into this backup.
+        const DWORD attrs = GetFileAttributesW(p.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            it.disable_recursion_pending();
+            ++errors;
+            UE_LOGW("save_guard: inaccessible or linked entry '%ls' -- backup marked _partial", p.c_str());
+            continue;
+        }
         std::error_code cec;
-        if (it->is_directory(cec)) {
-            fs::copy(p, partialDst / p.filename(),
-                     fs::copy_options::recursive | fs::copy_options::overwrite_existing, cec);
-        } else if (it->is_regular_file(cec)) {
+        const auto dest = partialDst / p.lexically_relative(src);
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+            // Preserve a real slot named Multivoid but omit the legacy identity directory.
+            if (it.depth() == 0 && !_wcsicmp(leaf.c_str(), L"multivoid") &&
+                !fs::is_regular_file(p / L"main.meta", cec)) {
+                it.disable_recursion_pending();
+                if (!cec || cec == std::errc::no_such_file_or_directory) continue;
+            } else if (!fs::create_directory(dest, cec)) {
+                it.disable_recursion_pending();
+                if (!cec) cec = std::make_error_code(std::errc::file_exists);
+            }
+        } else {
             const uintmax_t sz = fs::file_size(p, cec);
-            fs::copy_file(p, partialDst / p.filename(), fs::copy_options::overwrite_existing, cec);
-            if (!cec) { ++files; bytes += sz; }
+            if (!cec && fs::copy_file(p, dest, cec)) { ++files; bytes += sz; }
         }
         if (cec) {
             ++errors;
@@ -125,6 +151,10 @@ void BackupSaveOnSessionStart() {
         }
     }
 
+    if (ec) {
+        ++errors;
+        UE_LOGW("save_guard: enumeration failed (%s) -- backup marked _partial", ec.message().c_str());
+    }
     fs::path landed = partialDst;
     if (errors == 0 && !ec) {
         std::error_code rec;

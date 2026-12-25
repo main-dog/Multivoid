@@ -11,6 +11,7 @@
 #include "ue_wrap/engine/engine.h"
 
 #include "ue_wrap/core/call.h"
+#include "ue_wrap/core/field_io.h"
 #include "ue_wrap/core/fname_utils.h"
 #include "ue_wrap/core/fstring_utils.h"
 #include "ue_wrap/core/log.h"
@@ -100,15 +101,11 @@ bool AssignFString(void* obj, const wchar_t* prop, const std::wstring& value) {
     void* cls = obj ? R::ClassOf(obj) : nullptr;
     const int32_t off = cls ? R::FindPropertyOffset(cls, prop) : -1;
     if (off < 0) return false;
-    R::FString* f = reinterpret_cast<R::FString*>(reinterpret_cast<uint8_t*>(obj) + off);
     if (ReadFString(obj, prop) == value) return false;
-    void* old = f->Data;
-    *f = R::FString{};
-    if (!ue_wrap::fstring_utils::MintFString(value, f)) {
+    if (!ue_wrap::field_io::WriteFStringField(obj, off, value)) {
         UE_LOGW("engine: %ls could not be rewritten", prop);
         return false;
     }
-    if (old) R::EngineFree(old);
     return true;
 }
 
@@ -121,7 +118,11 @@ void PointAtFolder(void* save, void* persistent, void* metadata, const std::wstr
                    const std::wstring& path) {
     int rewritten = 0;
     rewritten += AssignFString(save, L"savePath", path) ? 1 : 0;
+    // The game rebuilds savePath from slotFolderName during a world save.
+    // Both containers carry the original name even after a folder copy.
+    rewritten += AssignFString(save, L"slotFolderName", folder) ? 1 : 0;
     rewritten += AssignFString(persistent, L"pathToFile", path) ? 1 : 0;
+    rewritten += AssignFString(persistent, L"slotFolderName", folder) ? 1 : 0;
     rewritten += AssignFString(metadata, L"saveSlot", folder) ? 1 : 0;
     rewritten += AssignFString(metadata, L"metadataName", L"main") ? 1 : 0;
     if (rewritten > 0)
