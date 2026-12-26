@@ -5,7 +5,6 @@
 
 #pragma once
 
-#include "coop/cheats/cheat_policy.h"
 
 #include <cmath>
 #include <cstddef>
@@ -25,31 +24,16 @@ inline constexpr float kMinProcess = 0.0f;
 inline constexpr float kMaxProcess = 200.0f;
 inline constexpr float kGoneProcess = -1.0f;
 
-// True when `cls` is a safe `grime_*_C` liquid spill class name (strict ASCII identifier,
-// excluding non-liquid decals such as graffiti, cracks, scorch/burn marks, and posters).
+// The projectile's liquid variants in 0.10.0_2. The shared grime base
+// also covers scenery (leaves, dust, cracks), so ancestry alone is insufficient.
 inline bool IsAllowedSpillClass(std::wstring_view cls) {
-    constexpr std::wstring_view kPrefix = L"grime_";
-    constexpr std::wstring_view kSuffix = L"_C";
-    if (cls.size() <= kPrefix.size() + kSuffix.size()) return false;
-    if (cls.substr(0, kPrefix.size()) != kPrefix) return false;
-    if (cls.substr(cls.size() - kSuffix.size()) != kSuffix) return false;
-
-    std::string ascii;
-    ascii.reserve(cls.size());
-    for (wchar_t ch : cls) {
-        const bool ok = (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
-                        (ch >= L'0' && ch <= L'9') || ch == L'_';
-        if (!ok) return false;
-        ascii.push_back(static_cast<char>(ch));
-    }
-
-    static constexpr std::string_view kDeniedSubstrings[] = {
-        "graffiti", "crack", "poster", "burn", "scorch", "hole", "scratch",
+    constexpr std::wstring_view liquids[] = {
+        L"grime_coffee_C", L"grime_gasoline_C", L"grime_oil_C",
+        L"grime_beer_C", L"grime_wine_C", L"grime_blood_C",
+        L"grime_blood2_C", L"grime_blood2_drip_C",
     };
-    for (std::string_view bad : kDeniedSubstrings) {
-        if (coop::cheats::policy::ContainsAsciiNoCase(ascii, bad)) return false;
-    }
-    return true;
+    for (auto allowed : liquids) if (cls == allowed) return true;
+    return false;
 }
 
 inline bool ScaleInBounds(const float scale[3]) {

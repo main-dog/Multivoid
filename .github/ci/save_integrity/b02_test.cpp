@@ -3,7 +3,7 @@
 #include "coop/props/container_park.h"
 #include "ue_wrap/core/log.h"
 
-#include <atomic>
+#include "ue_wrap/devices/drone_mirror_policy.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -59,30 +59,13 @@ static void TestBreakDedupAndExtractDepth() {
     CHECK(dedup.Size() == 0);
     CHECK(dedup.Allow(10, 1251));
 
-    // Nested depth semantics mirroring container_writer_watch::ExtractInFlight (RAW-768).
-    std::atomic<int> depth{0};
-    auto enter = [&]() { depth.fetch_add(1, std::memory_order_relaxed); };
-    auto exitDrop = [&]() {
-        int prev = depth.load(std::memory_order_relaxed);
-        while (prev > 0 && !depth.compare_exchange_weak(prev, prev - 1, std::memory_order_relaxed)) {}
-    };
-    auto inFlight = [&]() { return depth.load(std::memory_order_relaxed) > 0; };
-
-    CHECK(!inFlight());
-    enter();
-    CHECK(inFlight());
-    CHECK(inFlight());  // multiple reads during one drop must NOT clear early
-    enter();
-    exitDrop();
-    CHECK(inFlight());
-    exitDrop();
-    CHECK(!inFlight());
-    exitDrop();         // clamped at 0
-    CHECK(!inFlight());
+    // The registered dropItems callback runs in b02_integration.
 }
 
 static void TestDronePolicy() {
     using namespace coop::drone_sync;
+    using ue_wrap::drone::FreezeBoth;
+    using ue_wrap::drone::ShouldApplySackVisibility;
 
     // 1. Tick disable fails -> physics never called, rollback never called.
     {

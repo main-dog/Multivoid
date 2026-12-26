@@ -49,10 +49,9 @@ bool g_verbsRegistered = false;
 bool g_verbEntered = false;   // the watch has fired at least once on this peer
 bool g_droneSackCancelSaid = false;
 
-// The extraction latch: depth counter incremented at dropItems' entry and decremented at its exit,
-// so multi-item drops and hand-view actors spawning mid-drop cannot consume the latch early and lose
-// the real extracted world actor (#768).
-std::atomic<int> g_extractDepth{0};
+// Identity only, never dereferenced. The VM owns the lifetime of the active
+// body. A cancelled drop or a fault can skip every post callback.
+void* g_dropFunction = nullptr;
 
 bool IsHost() {
     auto* s = g_session.load(std::memory_order_acquire);
@@ -127,14 +126,9 @@ sg::Verdict OnVerbEntry(const sg::Call& br) {
     return sg::Verdict::Run;
 }
 
-sg::Verdict OnDropPre(const sg::Call&) {
-    g_extractDepth.fetch_add(1, std::memory_order_relaxed);
+sg::Verdict OnDropPre(const sg::Call& call) {
+    g_dropFunction = call.function;
     return sg::Verdict::Run;
-}
-
-void OnDropPost(const sg::Call&) {
-    int prev = g_extractDepth.load(std::memory_order_relaxed);
-    while (prev > 0 && !g_extractDepth.compare_exchange_weak(prev, prev - 1, std::memory_order_relaxed)) {}
 }
 
 }  // namespace
@@ -149,7 +143,7 @@ void Tick() {
         sg::WatchName(kRowTrim, kVerbAdd, &OnVerbEntry, nullptr) &&
         sg::WatchName(kRowRemove, kVerbRemove, &OnVerbEntry, nullptr) &&
         sg::WatchName(kRowTransfer, kVerbTransfer, &OnVerbEntry, nullptr) &&
-        sg::WatchName(kRowDrop, kTagDrop, &OnDropPre, &OnDropPost);
+        sg::WatchName(kRowDrop, kTagDrop, &OnDropPre, nullptr);
     static bool s_saidFailed = false;
     if (!g_verbsRegistered && !s_saidFailed) {
         // Once. This block retries every tick, and the failure it reports is the gate
@@ -163,10 +157,10 @@ void Tick() {
 void OnDisconnect() {
     g_verbEntered = false;
     g_droneSackCancelSaid = false;
-    g_extractDepth.store(0, std::memory_order_relaxed);
+    g_dropFunction = nullptr;
 }
 
-bool ExtractInFlight() { return g_extractDepth.load(std::memory_order_relaxed) > 0; }
+bool ExtractInFlight() { return sg::IsBodyActive(g_dropFunction); }
 
 
 }  // namespace coop::props::container_writer_watch

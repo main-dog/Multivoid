@@ -223,6 +223,13 @@ void* BindOwnSavePile(const coop::net::PropSpawnPayload& payload,
     // expression cannot use is still there for the expression that can.
     if (coop::prop_element_tracker::IsBoundMirrorNative(native))
         return armAndFail("the matched native is already another eid's mirror");
+    if (DeltaProbeOn()) {
+        // Capture the actual selection before any transform correction can hide a swap.
+        const auto& selected = g_pileBindIndex[matchIdx];
+        UE_LOGI("[PILE-DELTA] bind eid=%u saved=%d chip=%u match=%.4f,%.4f,%.4f native=%.4f,%.4f,%.4f",
+                payload.elementId, isSaveTimeKey, static_cast<unsigned>(payload.chipType),
+                matchPos.X, matchPos.Y, matchPos.Z, selected.x, selected.y, selected.z);
+    }
     g_pileBindIndex[matchIdx] = g_pileBindIndex.back();   // O(1) remove (consume the candidate)
     g_pileBindIndex.pop_back();
     // No physics reconcile: the shared helper resolves an Aprop_C mesh offset, and a chip pile is

@@ -116,7 +116,7 @@ constexpr int32_t kFreshGameLastDay = 2;
 // change's re-announce is owed, so a swapped world's body waits for that world's own announce), in the
 // same tick, before the pose stream opens: no peer sees the KPP pose the save left the body at. A later
 // body in a ready world (a respawn) is paid on its next tick. Game thread; cleared with the session and when the connection goes.
-std::optional<coop::player_inventory_sync::JoinPlacement> g_startPointOwed;
+bool g_spawnOwed = false;
 
 // The ceiling on the transparent bypass after a flee. The bypass covers the world teardown (the
 // detour otherwise stalls the 50k-actor untitled_1 teardown) and releases the moment
@@ -205,7 +205,7 @@ void OnSessionStart() {
     g_wasConnected = false;
     g_wasConnectedBySlot.fill(false);
     g_localDeathHandled = false;
-    g_startPointOwed.reset();
+    g_spawnOwed = false;
     g_fleeing = false;  // re-arm the one-shot flee for this new session
     coop::death_revive::OnSessionStart();          // the arm + per-death latches
     coop::player::run_end_travel::OnSessionStart();  // the run-ending seam's counters + one-shots
@@ -249,7 +249,7 @@ void TearDownSession(coop::net::Session& session, const char* why) {
     g_wasConnected = false;
     g_wasConnectedBySlot.fill(false);
     ForgetWorldReadyAnnounce();
-    g_startPointOwed.reset();  // owed against the announce just forgotten
+    g_spawnOwed = false;  // owed against the announce just forgotten
     for (int slot = 0; slot < coop::players::kMaxPeers; ++slot) {
         // DestroySlot is the puppet's Destroy plus UnregisterPuppet; its interleave with DisconnectSlot
         // is composed here only.
@@ -431,7 +431,7 @@ void Tick(coop::net::Session& session) {
 
     if (!isConnected) {
         ForgetWorldReadyAnnounce();  // re-announce next connection
-        g_startPointOwed.reset();
+        g_spawnOwed = false;
     }
 
     if (g_wasConnected && !isConnected) {
@@ -556,45 +556,40 @@ void Tick(coop::net::Session& session) {
     if (g_netLocal.Raw() && !g_netLocal.Alive()) { g_netLocal.Reset(); g_netLocalController.Reset(); }
     if (!g_netLocal.Raw()) {
         g_netLocal.Set(localNow);  // resolved once at the top of this tick
-        // The join spawn: a client appearance is placed by us, not left at the transferred save's
-        // playerTransform (the host's own position). This pawn-Set edge is exactly "a new local
-        // body exists": once per world appearance, while the load screen still covers the swap. A
-        // returning player appears once at the spot their profile says they were standing on (a
-        // drill's join_at_host leaves that one appearance at the host's); every other body of the
-        // session, a respawn included, at the start point: the KPP gate in a fresh game (day 0 to
-        // kFreshGameLastDay), after that the floor beside the base's bed (shelter_spot, the spot a
-        // revive wakes on; the KPP gate when no bed is found). The gate is a 770 m walk from the base.
-        // The start point is owed here and paid once the world is ready (g_startPointOwed).
-        if (localNow && isConnected && !isHost) {
-            namespace PIS = coop::player_inventory_sync;
-            const auto spawn = PIS::TakeJoinPlacement(ue_wrap::world_identity::IsInCavesWorld());
-            switch (spawn.kind) {
-            case PIS::JoinPlacement::ProfilePose: {
-                const auto& p = spawn.pose;
-                if (coop::teleport_client::ApplyLocally({p.x, p.y, p.z, 0.f, p.yaw, 0.f})) {
-                    UE_LOGI("net_pump: CLIENT spawn -> the profile's pose (%.0f, %.0f, %.0f) yaw=%.0f",
-                            p.x, p.y, p.z, p.yaw);
-                } else {
-                    UE_LOGW("net_pump: failed to apply the profile's pose, using the map start");
-                    g_startPointOwed = PIS::JoinPlacement::StartPoint;
-                }
-                break;
+        if (localNow && isConnected && !isHost) g_spawnOwed = true;
+    }
+    // A pawn can exist before the Blueprint restores playerTransform. Don't consume
+    // the one-shot profile until this world's load has finished. A replacement
+    // pawn during the load inherits the same pending placement.
+    namespace PIS = coop::player_inventory_sync;
+    std::optional<PIS::JoinPlacement> startPoint;
+    if (g_spawnOwed && localNow && g_netLocal.Is(localNow) && IsInAnnouncedWorld(localNow)) {
+        g_spawnOwed = false;
+        const auto spawn = PIS::TakeJoinPlacement(ue_wrap::world_identity::IsInCavesWorld());
+        switch (spawn.kind) {
+        case PIS::JoinPlacement::ProfilePose: {
+            const auto& p = spawn.pose;
+            if (coop::teleport_client::ApplyLocally({p.x, p.y, p.z, 0.f, p.yaw, 0.f})) {
+                UE_LOGI("net_pump: CLIENT spawn -> the profile's pose (%.0f, %.0f, %.0f) yaw=%.0f",
+                        p.x, p.y, p.z, p.yaw);
+            } else {
+                UE_LOGW("net_pump: failed to apply the profile's pose, using the map start");
+                startPoint = PIS::JoinPlacement::StartPoint;
             }
-            case PIS::JoinPlacement::AtHost:
-                UE_LOGI("net_pump: CLIENT spawn -> left where the transferred save put it, the host's "
-                        "position (join_at_host)");
-                break;
-            case PIS::JoinPlacement::CaveExit:
-            case PIS::JoinPlacement::StartPoint:
-                g_startPointOwed = spawn.kind;
-                UE_LOGI("net_pump: CLIENT spawn -> the start point, placed once the world is ready");
-                break;
-            }
+            break;
+        }
+        case PIS::JoinPlacement::AtHost:
+            UE_LOGI("net_pump: CLIENT spawn -> left where the transferred save put it, the host's "
+                    "position (join_at_host)");
+            break;
+        case PIS::JoinPlacement::CaveExit:
+        case PIS::JoinPlacement::StartPoint:
+            startPoint = spawn.kind;
+            break;
         }
     }
-    if (g_startPointOwed && g_netLocal.Raw() && IsInAnnouncedWorld(g_netLocal.Raw())) {
-        const bool fromCaves = *g_startPointOwed == coop::player_inventory_sync::JoinPlacement::CaveExit;
-        g_startPointOwed.reset();
+    if (startPoint) {
+        const bool fromCaves = *startPoint == PIS::JoinPlacement::CaveExit;
         if (ue_wrap::world_identity::IsInCavesWorld()) {
             // Keep cave spawn unless stranded far from host (e.g. near KPP coordinates).
             ue_wrap::FVector cur{};

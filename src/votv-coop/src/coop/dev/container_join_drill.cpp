@@ -15,8 +15,12 @@
 #include "coop/session/join_progress.h"
 
 #include "ue_wrap/core/log.h"
+#include "ue_wrap/actors/container_inventory.h"
+#include "ue_wrap/actors/inventory_item.h"
 
 #include <algorithm>
+#include <chrono>
+#include <map>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -62,6 +66,10 @@ uint32_t g_nextPickTick = 0;
 // The client's state.
 bool g_leftIdle = false;
 bool g_sent = false;
+constexpr size_t kBurstSize = 257;
+std::map<uint32_t, uint64_t> g_expected;
+unsigned g_snapshots = 0, g_reports = 0;
+std::chrono::steady_clock::time_point g_idleSince{};
 
 struct Pick {
     uint32_t eid = 0;
@@ -167,6 +175,24 @@ void MaybeDone(const coop::net::Session& s) {
 void HostTick(coop::net::Session& s) {
     if (!g_parityOn) { PAR::Enable(); g_parityOn = true; }
     PAR::Tick();
+    if (BurstsEnabled()) {
+        PAR::Report report;
+        while (PAR::TakeReport(report)) {
+            std::string fail;
+            const bool same = PAR::JudgeReport(report, fail);
+            size_t matches = 0;
+            for (const auto& row : report.rows) {
+                const auto it = g_expected.find(row.eid);
+                if (it != g_expected.end() && row.contentHash == it->second && row.records == 1) ++matches;
+            }
+            ++g_reports;
+            const bool ok = same && report.slot == 1 && g_snapshots == g_reports &&
+                            matches == kBurstSize && g_expected.size() == kBurstSize;
+            UE_LOGI("[BURST] host report=%u snapshots=%u matches=%zu world=%zu %s",
+                    g_reports, g_snapshots, matches, report.rows.size(), ok ? "PASS" : "FAIL");
+        }
+        return;
+    }
     ++g_tick;
     bool firedThisTick = false;   // one edit per tick: the next slot's pick sees the container as it now is
     for (int slot = 1; slot < kSlots; ++slot) {
@@ -207,10 +233,22 @@ void ClientTick(coop::net::Session& s) {
         return;
     }
     if (!idle) return;
+    if (BurstsEnabled()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (g_idleSince == std::chrono::steady_clock::time_point{}) g_idleSince = now;
+        if (now - g_idleSince < std::chrono::seconds(6)) return;
+    }
     if (coop::props::container_park::Size() != 0) return;
     if (BW::HeldOf(kContainerKind) != BW::ReplayedOf(kContainerKind) + BW::DroppedOf(kContainerKind) +
                                           BW::GivenUpOf(kContainerKind)) return;
     g_sent = true;
+    if (BurstsEnabled()) {
+        UE_LOGI("[BURST] client settled parked=%zu held=%llu replayed=%llu dropped=%llu givenUp=%llu",
+            coop::props::container_park::Size(), static_cast<unsigned long long>(BW::HeldOf(kContainerKind)),
+            static_cast<unsigned long long>(BW::ReplayedOf(kContainerKind)),
+            static_cast<unsigned long long>(BW::DroppedOf(kContainerKind)),
+            static_cast<unsigned long long>(BW::GivenUpOf(kContainerKind)));
+    }
     size_t n = 0;
     CC::ForEachWorldContainer(&CountOne, &n);
     if (PAR::SendReport(s))
@@ -221,6 +259,72 @@ void ClientTick(coop::net::Session& s) {
 
 }  // namespace
 
+bool BurstsEnabled() {
+    static const bool enabled = Enabled() && [] {
+        const auto mode = coop::config::ReadEnv("VOTVCOOP_CONTAINER_BURSTS");
+        return mode == "1" || mode == "isolated";
+    }();
+    return enabled;
+}
+
+bool AlreadySeededForTest(int slot, uint32_t eid) {
+    static const bool isolated = BurstsEnabled() && coop::config::ReadEnv("VOTVCOOP_CONTAINER_BURSTS") == "isolated";
+    return isolated && slot == 1 && g_snapshots == 1 && g_expected.size() == kBurstSize && g_expected.count(eid);
+}
+
+void SnapshotStarted(int slot) {
+    if (!BurstsEnabled() || slot != 1) return;
+    ++g_snapshots;
+    UE_LOGI("[BURST] host snapshot=%u", g_snapshots);
+    if (g_snapshots != 1) return; // A rejoin must read the existing world without re-seeding it.
+    namespace CI = ue_wrap::container_inventory;
+    namespace II = ue_wrap::inventory_item;
+    std::vector<uint32_t> ids;
+    CC::ForEachWorldContainer([](uint32_t eid, void* out) {
+        static_cast<std::vector<uint32_t>*>(out)->push_back(eid);
+    }, &ids);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    // Reuse a small real record, with no references to other actors.
+    II::Item item;
+    for (auto eid : ids) {
+        void* actor = coop::element::LivePropActor(eid);
+        std::vector<II::Item> rows;
+        if (!actor || !CI::ReadContents(CI::InventoryOf(actor), rows, 4096)) continue;
+        for (const auto& r : rows)
+            if (!II::IsEmpty(r) && (II::IsEmpty(item) || r.actorData.size() < item.actorData.size()))
+                item = r;
+    }
+    if (ids.size() < kBurstSize || II::IsEmpty(item)) {
+        UE_LOGW("[BURST] FAIL invalid fixture, containers=%zu", ids.size());
+        return;
+    }
+    item.key.clear();
+    item.attachKey.clear();
+    ids.resize(kBurstSize);
+    for (int wave : {1, 2}) {
+        item.amount = static_cast<uint8_t>(wave);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const auto eid = ids[i];
+            item.posX = static_cast<float>(i);
+            item.posY = wave * 25.f;
+            void* actor = coop::element::LivePropActor(eid);
+            void* inv = actor ? CI::InventoryOf(actor) : nullptr;
+            uint64_t hash = 0;
+            uint32_t records = 0;
+            if (!inv || CI::WriteContents(inv, {item}) != CI::WriteResult::Written ||
+                !CC::ContentHashOf(eid, hash, records) || records != 1 ||
+                (wave == 2 && g_expected[eid] == hash) || !CC::SendTruthToSlot(eid, slot)) {
+                UE_LOGW("[BURST] FAIL wave=%d eid=%u", wave, eid);
+                return;
+            }
+            g_expected[eid] = hash;
+            UE_LOGI("[BURST] sent wave=%d eid=%u hash=%016llx", wave, eid, static_cast<unsigned long long>(hash));
+        }
+        UE_LOGI("[BURST] host wave=%d sent=%zu class=%ls", wave, ids.size(), II::ClassLeaf(item).c_str());
+    }
+}
+
 void Tick(coop::net::Session* session) {
     if (!Enabled() || !session) return;
     if (session->role() == coop::net::Role::Host) HostTick(*session);
@@ -229,6 +333,13 @@ void Tick(coop::net::Session* session) {
 
 void OnDisconnect() {
     if (!Enabled()) return;
+    // The last guest leaving tears down the dev lanes even when the host
+    // keeps the same world. Keep the first report's reference for leg two.
+    if (g_reports != 1 || g_snapshots != 1) {
+        g_expected.clear();
+        g_snapshots = g_reports = 0;
+    }
+    g_idleSince = {};
     for (int slot = 0; slot < kSlots; ++slot) {
         g_fire[slot] = Fire{};
         g_verdict[slot] = Verdict::None;

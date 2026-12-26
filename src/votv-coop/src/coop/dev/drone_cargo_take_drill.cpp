@@ -7,6 +7,9 @@
 #include "coop/dev/container_pick.h"
 #include "coop/dev/drill_chat.h"
 #include "coop/interactables/drone_cargo_sync.h"
+#include "coop/props/container_slice_wire.h"
+#include "coop/net/blob_chunks.h"
+#include "ue_wrap/actors/player_record.h"
 #include "coop/net/session.h"
 #include "coop/player/players_registry.h"
 #include "coop/player/roster.h"
@@ -63,7 +66,30 @@ int CargoNonEmpty(void* drone) {
 
 // ---- the host ----------------------------------------------------------------------------------------------------
 
-enum class HPhase { Seed, Watch, Judged };
+enum class HPhase { Seed, Watch, Judged, Rejoin };
+// Optional two-leg run. The host must not refill the drone on the second join.
+bool RejoinCheck() {
+    static const bool enabled = coop::config::ReadEnv("VOTVCOOP_CARGO_REJOIN") == "1";
+    return enabled;
+}
+uint64_t CargoHash() {
+    std::vector<II::Item> items;
+    void* drone = DRN::Find();
+    if (!drone || !DRN::ReadCargo(drone, items, 4096) || NonEmpty(items) != 1) return 0;
+    return coop::props::container_slice_wire::RecordsHash(0, items);
+}
+bool SamplePersonal(const char* leg) {
+    std::vector<uint8_t> bytes;
+    void* me = coop::players::Registry::Get().Local();
+    const bool read = me && ue_wrap::player_record::InventoryBytes(me, bytes) && !bytes.empty();
+    const auto cargo = CargoHash();
+    const int count = ue_wrap::inventory::LivePersonalStoreCount();
+    UE_LOGI("[DRONE-CARGO-DRILL] snapshot %s cargo=%016llx bag=%d inventory=%016llx", leg,
+            static_cast<unsigned long long>(cargo), count,
+            static_cast<unsigned long long>(read ? coop::blob_chunks::Fnv64(bytes) : 0));
+    return cargo && read && count > 0;
+}
+uint64_t g_remaining = 0;
 HPhase   g_hPhase = HPhase::Seed;
 uint64_t g_hSince = 0;
 int      g_seeded = 0;
@@ -136,8 +162,13 @@ void HostWatch() {
     }
     if (now - g_takenAtMs < 2000) return;
     g_hPhase = HPhase::Judged;
-    if (n == g_seeded - 1)
+    if (n == g_seeded - 1) {
+        if (RejoinCheck()) {
+            g_remaining = CargoHash();
+            if (!g_remaining) return HostFail("cannot capture remaining cargo");
+        }
         UE_LOGI("[DRONE-CARGO-DRILL] host PASS: the cargo holds %d of %d records after the client's take", n, g_seeded);
+    }
     else
         UE_LOGW("[DRONE-CARGO-DRILL] host FAIL: the cargo holds %d records after the client's take, want %d", n,
                 g_seeded - 1);
@@ -146,6 +177,15 @@ void HostWatch() {
 void HostTick(coop::net::Session& s) {
     if (g_hPhase == HPhase::Seed) HostSeed(s);
     else if (g_hPhase == HPhase::Watch) HostWatch();
+    else if (g_hPhase == HPhase::Rejoin && s.IsSlotWorldReady(1)) {
+        const auto now = ::GetTickCount64();
+        if (!g_hSince) g_hSince = now;
+        if (now - g_hSince < 12000) return;
+        const auto hash = CargoHash();
+        UE_LOGI("[DRONE-CARGO-DRILL] host REJOIN %s cargo=%016llx", hash && hash == g_remaining ? "PASS" : "FAIL",
+                static_cast<unsigned long long>(hash));
+        g_hPhase = HPhase::Judged;
+    }
 }
 
 // ---- the client --------------------------------------------------------------------------------------------------
@@ -245,9 +285,87 @@ void ClientTick() {
     }
     if (g_phase == Phase::Rechecking && since >= kRecheckMs) {
         if (!Judge("rechecked")) { Done("the take was undone after the settle -- FAIL"); return; }
+        if (RejoinCheck() && !SamplePersonal("before")) { Done("unreadable records -- FAIL"); return; }
         DC::Say(kTakenLine);
         Done("the cargo is one record fewer and the bag one more, and both still hold -- PASS");
     }
+}
+
+// Only the host executes the two game verbs. Both observers must independently
+// see the same contents leave the drone, occupy one live sack and return.
+struct SackCycle {
+    int step = 0;
+    uint64_t next = 0, start = 0, stable = 0, expected = 0, report = 0;
+    void* dropped = nullptr;
+    int32_t index = -1;
+} cycle;
+
+int SackVisible(void* drone) {
+    const auto off = R::FindPropertyOffset(R::ClassOf(drone), L"sack");
+    if (off < 0) return -1;
+    void* mesh = *reinterpret_cast<void**>(static_cast<uint8_t*>(drone) + off);
+    int32_t byte = -1;
+    uint8_t mask = 0;
+    if (!mesh || !R::IsLive(mesh) || !R::FindBoolProperty(R::ClassOf(mesh), L"bVisible", byte, mask)
+        || byte < 0 || !mask) return -1;
+    return (static_cast<uint8_t*>(mesh)[byte] & mask) != 0;
+}
+
+void SackTick(coop::net::Session& s) {
+    const auto now = ::GetTickCount64();
+    if (cycle.step >= 3 || now < cycle.next) return;
+    cycle.next = now + 400;
+    const bool host = coop::roster::LocalIsHost();
+    const char* who = host ? "host" : "client";
+    auto finish = [&](const char* result) {
+        UE_LOGI("[SACK-CYCLE] %s DONE %s step=%d", who, result, cycle.step);
+        cycle.step = 3;
+    };
+    if (!cycle.start) cycle.start = now;
+    if (now - cycle.start > 110000) return finish("FAIL timeout");
+    if (host && g_hPhase == HPhase::Seed) return HostSeed(s);
+    if (!host && !coop::net_pump::HasAnnouncedWorldReady()) return;
+    void* drone = DRN::Find();
+    bool aboard = false, interact = false;
+    std::vector<II::Item> cargo, contents;
+    if (!drone || !DRN::ReadSackState(drone, aboard, interact) || !DRN::ReadCargo(drone, cargo, 4096))
+        return finish("FAIL unreadable drone");
+    const int vis = SackVisible(drone);
+    void* sack = nullptr;
+    int count = 0;
+    for (void* a : R::FindObjectsByClass(L"prop_dronesack_C")) {
+        if (!R::IsLive(a) || R::NameStartsWith(R::NameOf(a), L"Default__")) continue;
+        ++count;
+        sack = a;
+    }
+    const int held = NonEmpty(cargo);
+    const int loose = !sack ? 0 : CI::ReadContents(CI::InventoryOf(sack), contents, 4096) ? NonEmpty(contents) : -1;
+    const bool off = cycle.step == 1;
+    const auto hash = coop::props::container_slice_wire::RecordsHash(0, off ? contents : cargo);
+    const bool state = off ? !aboard && vis == 0 && held == 0 && count == 1 && loose == 2
+                           : aboard && vis == 1 && held == 2 && count == 0;
+    const bool match = state && hash && (!cycle.expected || hash == cycle.expected);
+    if (!match) cycle.stable = 0;
+    if (match && !cycle.stable) {
+        cycle.stable = now;
+        if (off && !cycle.dropped) {
+            cycle.dropped = sack;
+            cycle.index = R::InternalIndexOf(sack);
+        }
+    }
+    const bool ready = match && now - cycle.stable >= (host ? 9000 : 2000);
+    if (now >= cycle.report || ready) {
+        UE_LOGI("[SACK-CYCLE] %s step=%d aboard=%d visible=%d cargo=%d sacks=%d loose=%d hash=%016llx interact=%d stable=%d",
+            who, cycle.step, aboard, vis, held, count, loose, static_cast<unsigned long long>(hash), interact, ready);
+        cycle.report = now + 3000;
+    }
+    if (!ready) return;
+    if (off && (cycle.dropped != sack || !R::IsLiveByIndex(sack, cycle.index))) return finish("FAIL replaced sack");
+    if (cycle.step == 2) return finish("PASS");
+    cycle.expected = hash;
+    if (host && !(off ? DRN::PutSackOn(drone, sack) : DRN::DropSack(drone))) return finish("FAIL dispatch");
+    ++cycle.step;
+    cycle.stable = cycle.report = 0;
 }
 
 }  // namespace
@@ -260,6 +378,8 @@ bool IsEnabled() {
 void Tick(coop::net::Session* session) {
     if (!IsEnabled()) return;
     if (!session || !session->connected()) return;
+    static const bool checkSack = coop::config::ReadEnv("VOTVCOOP_SACK_CYCLE") == "1";
+    if (checkSack) return SackTick(*session);
     if (coop::roster::LocalIsHost()) {
         HostTick(*session);
         return;
@@ -267,13 +387,21 @@ void Tick(coop::net::Session* session) {
     if (!coop::net_pump::HasAnnouncedWorldReady() ||
         coop::join_progress::CurrentPhase() != coop::join_progress::Phase::Idle)
         return;
-    if (g_phase != Phase::Done) ClientTick();
+    static const bool second = coop::config::ReadEnv("VOTVCOOP_CARGO_READ_ONLY") == "1";
+    if (second && RejoinCheck()) {
+        if (g_phase == Phase::Done) return;
+        const auto now = ::GetTickCount64();
+        if (!g_startMs) g_startMs = now;
+        if (now - g_startMs < 10000) return;
+        Done(SamplePersonal("after") ? "REJOIN sampled" : "REJOIN FAIL");
+    } else if (g_phase != Phase::Done) ClientTick();
 }
 
 void OnDisconnect() {
     if (!IsEnabled()) return;
+    cycle = {};
     g_phase = Phase::Wait;
-    g_hPhase = HPhase::Seed;
+    g_hPhase = RejoinCheck() && g_remaining ? HPhase::Rejoin : HPhase::Seed;
     g_hSince = 0;
     g_seeded = 0;
     g_hostSeen = -1;

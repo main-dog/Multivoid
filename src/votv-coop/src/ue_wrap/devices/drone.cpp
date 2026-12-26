@@ -7,6 +7,7 @@
 // singleton's drone_C.
 
 #include "ue_wrap/devices/drone.h"
+#include "ue_wrap/devices/drone_mirror_policy.h"
 
 #include "ue_wrap/actors/container_inventory.h"
 #include "ue_wrap/actors/save_record.h"
@@ -227,12 +228,10 @@ void SuppressTick(void* drone) {
 }
 
 bool FreezeMirror(void* drone) {
-    if (!drone || !E::SetActorTickEnabled(drone, false)) return false;
-    if (!E::SetActorSimulatePhysics(drone, false)) {
-        E::SetActorTickEnabled(drone, true);
-        return false;
-    }
-    return true;
+    return drone && FreezeBoth(
+        [drone] { return E::SetActorTickEnabled(drone, false); },
+        [drone] { return E::SetActorSimulatePhysics(drone, false); },
+        [drone] { E::SetActorTickEnabled(drone, true); });
 }
 
 void RestoreTick(void* drone) {
@@ -358,7 +357,7 @@ void WriteGateFields(void* drone, bool canTakeOff, bool hasSack) {
                     actualKnown = true;
                     actualVis = (*(static_cast<const uint8_t*>(sack) + g_visibleByteOff) & g_visibleMask) != 0;
                 }
-                if (!actualKnown || actualVis != hasSack) {
+                if (ShouldApplySackVisibility(hasSack, actualKnown, actualVis)) {
                     ParamFrame f(g_setVisFn);
                     if (f.valid()) {
                         f.Set<bool>(L"bNewVisibility", hasSack);

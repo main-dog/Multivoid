@@ -24,9 +24,8 @@ void Tick();
 // Session end: the first-entry latch is per session.
 void OnDisconnect();
 
-// Read and clear the extraction latch: set while the inventory screen's dropItems runs, the body that spawns an item
-// out of an inventory into the world. prop_drop_intent::OnClientFinishSpawn consumes it to mark that spawn as an
-// extraction. One-shot by exchange; also reached on a task-graph worker.
+// True inside the inventory screen's dropItems body, including nested
+// calls and multi-item spawns. OnClientFinishSpawn reads it on the game thread.
 bool ExtractInFlight();
 
 }  // namespace coop::props::container_writer_watch

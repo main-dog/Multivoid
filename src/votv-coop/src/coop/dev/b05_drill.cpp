@@ -3,6 +3,12 @@
 #include "coop/dev/b05_drill.h"
 
 #include "coop/config/config.h"
+#include "coop/dev/drill_chat.h"
+#include "coop/creatures/npc_mirror.h"
+#include "coop/element/mirror_managers.h"
+#include "coop/element/registry.h"
+#include "coop/net/protocol.h"
+#include <cstring>
 #include "coop/items/player_inventory_sync.h"
 #include "coop/net/blob_chunks.h"
 #include "coop/net/session.h"
@@ -465,15 +471,7 @@ void CallQuitGame(void* worldContext) {
     ue_wrap::Call(kslCdo, f);
 }
 
-bool CallGetEvent(void* worldContext) {
-    void* libCdo = R::FindClassDefaultObject(L"lib_C");
-    void* fn = libCdo ? R::FindFunction(R::ClassOf(libCdo), L"getEvent") : nullptr;
-    if (!libCdo || !fn || !worldContext) return true;
-    ue_wrap::ParamFrame f(fn);
-    if (!f.valid() || !f.Set<void*>(L"__WorldContext", worldContext)) return true;
-    ue_wrap::Call(libCdo, f);
-    return f.Get<bool>(L"ReturnValue");
-}
+
 
 void* FindLiveMenuWidget() {
     for (void* w : R::FindObjectsByClass(L"ui_menu_C")) {
@@ -542,6 +540,10 @@ void TickMode4Host(coop::net::Session& s) {
         g_m4hAt = 0;
         break;
     case M4H::WaitRejoin:
+        // Arm history before the guest's reply. Travel re-seeds the chat and
+        // turns the same line into retained history, which SeenHas ignores.
+        if (coop::dev::drill_chat::SeenHas("b05 client cleaned trip mirror"))
+            g_m4hInsomniacOk = true;
         if (!HostSettled(s, true)) { g_m4hAt = 0; return; }
         if (g_m4hAt == 0) { g_m4hAt = now; return; }
         if (now - g_m4hAt < 3500) return;
@@ -564,13 +566,6 @@ void TickMode4Host(coop::net::Session& s) {
         g_m4hCaveSpotOk = (spot.kind == coop::shelter_spot::Kind::Bed) && (dx * dx + dy * dy < 30000.f * 30000.f);
         UE_LOGI("[B05-4] host cave shelter_spot kind=%s at=(%.0f,%.0f,%.0f) ok=%d",
                 coop::shelter_spot::KindName(spot.kind), spot.x, spot.y, spot.z, g_m4hCaveSpotOk ? 1 : 0);
-        // Spawn an insomniac_C if its class is loadable to prove travel cleanup clears it.
-        if (void* icls = ue_wrap::asset_load::LoadObjectByPath(L"/Game/objects/entities/insomniac.insomniac_C")) {
-            void* ia = E::SpawnActor(icls, {spot.x + 200.f, spot.y, spot.z});
-            UE_LOGI("[B05-4] host spawned insomniac_C=%p before leaving sl_caves", ia);
-        } else {
-            UE_LOGI("[B05-4] host insomniac_C asset not at /Game/objects/entities/insomniac; checking ClearNpcMirrors path");
-        }
         g_m4hWorld = WI::CurrentWorld();
         AT::DevTriggerTravel(L"untitled_1");
         g_m4h = M4H::GoMain;
@@ -581,10 +576,7 @@ void TickMode4Host(coop::net::Session& s) {
         if (WI::IsInCavesWorld() || WI::CurrentWorld() == g_m4hWorld || !HostSettled(s, true)) { g_m4hAt = 0; return; }
         if (g_m4hAt == 0) { g_m4hAt = now; return; }
         if (now - g_m4hAt < 2000) return;
-        g_m4hInsomniacOk = true;
-        for (void* o : R::FindObjectsByClass(L"insomniac_C")) {
-            if (o && R::IsLive(o) && !R::NameStartsWith(R::NameOf(o), L"Default__")) g_m4hInsomniacOk = false;
-        }
+
         UE_LOGI("[B05-4] host DONE %s (puppetOk=%d caveSpotOk=%d insomniacClean=%d)",
                 (g_m4hPuppetOk && g_m4hCaveSpotOk && g_m4hInsomniacOk) ? "PASS" : "FAIL",
                 g_m4hPuppetOk ? 1 : 0, g_m4hCaveSpotOk ? 1 : 0, g_m4hInsomniacOk ? 1 : 0);
@@ -599,8 +591,66 @@ uint64_t g_m4cAt = 0;
 bool     g_m4cDone = false;
 bool     g_m4cMoved = false;
 
+// Exercise the client's actual refused-trip cleanup without relying on the
+// host NPC surviving BeginPlay (it self-destructs for a well-rested player).
+void CheckTripMirror() {
+    namespace EL = coop::element;
+    static bool done = false;
+    static void* actor = nullptr;
+    static int32_t index = -1;
+    static unsigned long long before = 0;
+    static uint64_t started = 0;
+    static void* world = nullptr;
+    if (done) return;
+    constexpr auto eid = EL::kHostRangeSize - 1;
+    if (!started) {
+        done = true;
+        if (EL::Registry::Get().Get(eid) || EL::NpcMirrors().Get(eid)) {
+            UE_LOGE("[B05-4] mirror fixture id already in use");
+            return;
+        }
+        ue_wrap::FVector pos{};
+        if (!E::TryGetActorLocation(PL::Registry::Get().Local(), pos)) return;
+        coop::net::EntitySpawnPayload spawn{};
+        constexpr char name[] = "insomniac_C";
+        spawn.className.len = sizeof(name) - 1;
+        std::memcpy(spawn.className.data, name, sizeof(name));
+        spawn.elementId = eid;
+        spawn.locX = pos.X + 400.f;
+        spawn.locY = pos.Y;
+        spawn.locZ = pos.Z;
+        spawn.scaleX = spawn.scaleY = spawn.scaleZ = 1.f;
+        coop::npc_mirror::OnEntitySpawn(spawn);
+        auto* mirror = EL::NpcMirrors().Get(eid);
+        actor = mirror && mirror->IsMirror() ? mirror->LiveActor() : nullptr;
+        if (!actor || !R::IsLive(actor)) {
+            UE_LOGE("[B05-4] missing live client insomniac mirror");
+            return;
+        }
+        index = R::InternalIndexOf(actor);
+        world = WI::CurrentWorld();
+        before = coop::player::run_end_travel::TravelsCancelled();
+        UE_LOGI("[B05-4] live client insomniac mirror eid=%u actor=%p", unsigned(eid), actor);
+        started = NowMs();
+        done = false;
+        CallLoadLevel(L"untitled_backrooms", actor);
+        return;
+    }
+    if (NowMs() - started < 1500) return;
+    done = true;
+    const bool gone = !R::IsLiveByIndex(actor, index);
+    const bool removed = !EL::NpcMirrors().Get(eid) && !EL::Registry::Get().Get(eid);
+    const bool refused = world == WI::CurrentWorld() && coop::player::run_end_travel::TravelsCancelled() > before;
+    UE_LOGI("[B05-4] client trip cleanup refused=%d gone=%d removed=%d", int(refused), int(gone), int(removed));
+    if (gone && removed && refused) coop::dev::drill_chat::Say("b05 client cleaned trip mirror");
+}
+
 void TickMode4Client(coop::net::Session& s) {
-    if (g_m4cDone || !ClientSettled()) return;
+    if (g_m4cDone) {
+        if (B05Leg() == 2) CheckTripMirror();
+        return;
+    }
+    if (!ClientSettled()) return;
     const uint64_t now = NowMs();
     if (g_m4cAt == 0) { g_m4cAt = now; return; }
     void* me = PL::Registry::Get().Local();
@@ -643,6 +693,70 @@ enum class M5H { WaitReady, TriggerClip, CheckClip, WaitClientClip, GoCaves, Wai
 M5H      g_m5h = M5H::WaitReady;
 uint64_t g_m5hAt = 0;
 uint64_t g_m5hInvHashBefore = 0;
+unsigned long long g_clipCancelledBefore = 0;
+void* g_clipWorld = nullptr;
+
+uint64_t g_clipTestAt = 0;
+bool ClipInspection() {
+    static const bool inspect = coop::config::ReadEnv("VOTVCOOP_B05_INSPECT") == "1";
+    return inspect;
+}
+
+void LogClipView(const char* stage, const ue_wrap::FVector& pos) {
+    const auto view = E::GetCameraLocation();
+    const auto rot = E::GetCameraRotation();
+    float fov = -1.f;
+    if (void* mgr = ue_wrap::world_singleton::Find(L"PlayerCameraManager")) {
+        if (void* fn = R::FindFunction(R::ClassOf(mgr), L"GetFOVAngle")) {
+            ue_wrap::ParamFrame frame(fn);
+            if (frame.valid() && ue_wrap::Call(mgr, frame)) fov = frame.Get<float>(L"ReturnValue");
+        }
+    }
+    UE_LOGI("[B05-5] %s pawn=(%.1f,%.1f,%.1f) eye=(%.1f,%.1f,%.1f) pitch=%.1f yaw=%.1f fov=%.2f",
+            stage, pos.X, pos.Y, pos.Z, view.X, view.Y, view.Z, rot.Pitch, rot.Yaw, fov);
+}
+
+void InspectMovement(bool host) {
+    if (!g_clipTestAt || !ClipInspection()) return;
+    const auto dt = NowMs() - g_clipTestAt;
+    if (dt < 4000) return;
+    void* me = PL::Registry::Get().Local();
+    ue_wrap::FVector pos{};
+    if (!me || WI::CurrentWorld() != g_clipWorld || !E::TryGetActorLocation(me, pos)) return;
+    static bool started = false;
+    static ue_wrap::FVector start;
+    if (!started) {
+        start = pos;
+        LogClipView("recovered", pos);
+        started = true;
+    }
+    // Request ordinary movement, respecting the controller's ignore-input flag.
+    if (dt < 4600) {
+        E::AddMovementInput(me, host ? ue_wrap::FVector{1.f,0.f,0.f} : ue_wrap::FVector{0.f,1.f,0.f}, 1.f, false);
+    } else if (dt >= 5500) {
+        LogClipView("after movement", pos);
+        UE_LOGI("[B05-5] nonforced movement forward=%.1f cm", host ? pos.X - start.X : pos.Y - start.Y);
+        g_clipTestAt = 0;
+        started = false;
+    }
+}
+
+void TryClip(void* me) {
+    if (ClipInspection()) {
+        ue_wrap::FVector pos{};
+        if (me && E::TryGetActorLocation(me, pos)) LogClipView("before", pos);
+        g_clipTestAt = NowMs();
+    }
+    g_clipWorld = WI::CurrentWorld();
+    g_clipCancelledBefore = coop::player::run_end_travel::TravelsCancelled();
+    CallLoadLevel(L"untitled_backrooms", me);
+}
+
+bool ClipBlocked() {
+    return g_clipWorld && WI::CurrentWorld() == g_clipWorld &&
+           coop::player::run_end_travel::TravelsCancelled() > g_clipCancelledBefore &&
+           WI::CurrentWorldKind() == WI::WorldKind::Gameplay && !WI::IsInCavesWorld();
+}
 bool     g_m5hClipOk = false;
 bool     g_m5hInvOk = false;
 bool     g_m5hSoloOk = false;
@@ -669,7 +783,7 @@ void TickMode5Host(coop::net::Session& s) {
         g_m5hInvHashBefore = LocalInvHash(me);
         UE_LOGI("[B05-5] host triggering local backrooms clip (invHash=%016llx)",
                 static_cast<unsigned long long>(g_m5hInvHashBefore));
-        CallLoadLevel(L"untitled_backrooms", me);
+        TryClip(me);
         g_m5h = M5H::CheckClip;
         g_m5hAt = now;
         break;
@@ -678,8 +792,8 @@ void TickMode5Host(coop::net::Session& s) {
         if (now - g_m5hAt < 3000) return;
         void* me = PL::Registry::Get().Local();
         const uint64_t afterHash = LocalInvHash(me);
-        g_m5hInvOk = (g_m5hInvHashBefore == 0) || (afterHash == g_m5hInvHashBefore);
-        g_m5hClipOk = (WI::CurrentWorldKind() == WI::WorldKind::Gameplay) && !WI::IsInCavesWorld();
+        g_m5hInvOk = g_m5hInvHashBefore != 0 && afterHash == g_m5hInvHashBefore;
+        g_m5hClipOk = ClipBlocked();
         UE_LOGI("[B05-5] host clip check: ok=%d invOk=%d before=%016llx after=%016llx",
                 g_m5hClipOk ? 1 : 0, g_m5hInvOk ? 1 : 0,
                 static_cast<unsigned long long>(g_m5hInvHashBefore),
@@ -688,14 +802,16 @@ void TickMode5Host(coop::net::Session& s) {
         g_m5hAt = now;
         break;
     }
-    case M5H::WaitClientClip:
-        if (now - g_m5hAt < 7000) return;
+    case M5H::WaitClientClip: {
+        // Leave the base visible on both peers for a manual movement check.
+        if (now - g_m5hAt < (ClipInspection() ? 75000u : 7000u)) return;
         g_m5hWorld = WI::CurrentWorld();
         UE_LOGI("[B05-5] host travelling to sl_caves to test solo host stay after last guest leaves");
         AT::DevTriggerTravel(L"sl_caves");
         g_m5h = M5H::GoCaves;
         g_m5hAt = 0;
         break;
+    }
     case M5H::GoCaves:
         if (!WI::IsInCavesWorld() || WI::CurrentWorld() == g_m5hWorld || !HostSettled(s, false)) { g_m5hAt = 0; return; }
         if (s.IsSlotConnected(1)) return;  // wait until client disconnects
@@ -732,7 +848,7 @@ void TickMode5Client() {
         g_m5cInvHashBefore = LocalInvHash(me);
         UE_LOGI("[B05-5] client triggering local backrooms clip (invHash=%016llx)",
                 static_cast<unsigned long long>(g_m5cInvHashBefore));
-        CallLoadLevel(L"untitled_backrooms", me);
+        TryClip(me);
         g_m5c = M5C::CheckClip;
         g_m5cAt = now;
         break;
@@ -741,8 +857,8 @@ void TickMode5Client() {
         if (now - g_m5cAt < 3000) return;
         void* me = PL::Registry::Get().Local();
         const uint64_t afterHash = LocalInvHash(me);
-        const bool invOk = (g_m5cInvHashBefore == 0) || (afterHash == g_m5cInvHashBefore);
-        const bool clipOk = (WI::CurrentWorldKind() == WI::WorldKind::Gameplay) && !WI::IsInCavesWorld();
+        const bool invOk = g_m5cInvHashBefore != 0 && afterHash == g_m5cInvHashBefore;
+        const bool clipOk = ClipBlocked();
         UE_LOGI("[B05-5] client DONE %s (clipOk=%d invOk=%d before=%016llx after=%016llx)",
                 (clipOk && invOk) ? "PASS" : "FAIL", clipOk ? 1 : 0, invOk ? 1 : 0,
                 static_cast<unsigned long long>(g_m5cInvHashBefore),
@@ -756,14 +872,14 @@ void TickMode5Client() {
 }
 
 // ============================================================================
-// Mode 6: B05.7 double-quit enders, pause-menu getEvent bypass, clean Exit
+// Mode 6: B05.7 double-quit enders and clean Exit. Direct calls cannot exercise the pause-button graph.
 // ============================================================================
-enum class M6H { WaitReady, FireDoubleQuit, CheckDoubleQuit, CheckMenuEvent, WaitClientExit, Done };
+enum class M6H { WaitReady, FireDoubleQuit, CheckDoubleQuit, WaitClientExit, Done };
 M6H      g_m6h = M6H::WaitReady;
 uint64_t g_m6hAt = 0;
 uint64_t g_m6hDisconnectAt = 0;
 bool     g_m6hDoubleOk = false;
-bool     g_m6hMenuEventOk = false;
+
 unsigned long long g_m6hEndBefore = 0;
 unsigned long long g_m6hQuitBefore = 0;
 
@@ -783,6 +899,11 @@ void TickMode6Host(coop::net::Session& s) {
         UE_LOGI("[B05-6] host firing back-to-back lib_C::end + QuitGame (gm=%p endWatch=%d quitHook=%d)",
                 gm, coop::player::run_end_travel::EndWatchLive() ? 1 : 0,
                 coop::player::run_end_travel::QuitHookInstalled() ? 1 : 0);
+        if (!gm || !coop::player::run_end_travel::EndWatchLive() || !coop::player::run_end_travel::QuitHookInstalled()) {
+            UE_LOGE("[B05-6] host DONE FAIL (missing gamemode or hook)");
+            g_m6h = M6H::Done;
+            return;
+        }
         CallLibEnd(gm);
         CallQuitGame(gm);
         g_m6h = M6H::CheckDoubleQuit;
@@ -798,18 +919,10 @@ void TickMode6Host(coop::net::Session& s) {
                 g_m6hDoubleOk ? 1 : 0,
                 coop::player::run_end_travel::EndCallsCancelled(),
                 coop::player::run_end_travel::QuitCallsCancelled());
-        g_m6h = M6H::CheckMenuEvent;
-        break;
-    case M6H::CheckMenuEvent: {
-        void* menu = FindLiveMenuWidget();
-        const bool ev = CallGetEvent(menu);
-        g_m6hMenuEventOk = !ev;
-        UE_LOGI("[B05-6] host pause-menu getEvent(ui_menu_C=%p)=%d (ok=%d)",
-                menu, ev ? 1 : 0, g_m6hMenuEventOk ? 1 : 0);
+        coop::dev::drill_chat::Say("b05 host checked ending");
         g_m6h = M6H::WaitClientExit;
         g_m6hAt = now;
         break;
-    }
     case M6H::WaitClientExit:
         if (s.IsSlotConnected(1)) {
             if (now - g_m6hAt > 25000) {
@@ -819,9 +932,8 @@ void TickMode6Host(coop::net::Session& s) {
             return;
         }
         g_m6hDisconnectAt = now;
-        UE_LOGI("[B05-6] host DONE %s (doubleQuitOk=%d menuEventOk=%d clientLeftClean=1 dt=%llums)",
-                (g_m6hDoubleOk && g_m6hMenuEventOk) ? "PASS" : "FAIL",
-                g_m6hDoubleOk ? 1 : 0, g_m6hMenuEventOk ? 1 : 0,
+        UE_LOGI("[B05-6] host DONE %s (doubleQuitOk=%d menuButton=UNTESTED dt=%llums)",
+                g_m6hDoubleOk ? "PASS" : "FAIL", g_m6hDoubleOk ? 1 : 0,
                 static_cast<unsigned long long>(g_m6hDisconnectAt - g_m6hAt));
         g_m6h = M6H::Done;
         break;
@@ -837,11 +949,18 @@ void TickMode6Client(coop::net::Session& s) {
     if (g_m6cDone || !ClientSettled()) return;
     const uint64_t now = NowMs();
     if (g_m6cAt == 0) { g_m6cAt = now; return; }
-    if (now - g_m6cAt < 10000) return;  // wait for host double-quit & menu checks
+    // The host's late-join window can outlast the guest's entire old 10 s wait.
+    if (!coop::dev::drill_chat::SeenHas("b05 host checked ending")) {
+        if (now - g_m6cAt > 90000) {
+            UE_LOGE("[B05-6] client DONE FAIL (host did not finish ending checks)");
+            g_m6cDone = true;
+        }
+        return;
+    }
     void* menu = FindLiveMenuWidget();
     UE_LOGI("[B05-6] client invoking clean Exit via QuitGame(ui_menu_C=%p)", menu);
     CallQuitGame(menu);
-    UE_LOGI("[B05-6] client DONE (sessionRunningAfterExit=%d)", s.running() ? 1 : 0);
+    UE_LOGI("[B05-6] client DONE %s (sessionRunningAfterExit=%d)", s.running() ? "FAIL" : "PASS", s.running() ? 1 : 0);
     g_m6cDone = true;
 }
 
@@ -859,14 +978,21 @@ void TickMode7Host(coop::net::Session& s) {
         if (WI::CurrentWorldKind() != WI::WorldKind::Gameplay || !ue_wrap::world_singleton::Gamemode()) return;
         if (g_m7hAt == 0) { g_m7hAt = now; return; }
         if (now - g_m7hAt < 2000) return;
-        if (void* cls = ue_wrap::asset_load::LoadObjectByPath(L"/Game/objects/event_fleshRain.event_fleshRain_C")) {
+        void* cls = R::FindClass(L"event_fleshRain_C");
+        if (!cls) cls = ue_wrap::asset_load::LoadObjectByPath(L"/Game/objects/event_fleshRain.event_fleshRain_C");
+        if (cls) {
             void* r = E::SpawnActor(cls, {0.f, 0.f, 0.f});
+            g_m7hSpawned = r && R::IsLive(r);
             UE_LOGI("[B05-7] host spawned event_fleshRain_C=%p (kMaxPeers=%d host+guests)",
                     r, static_cast<int>(PL::kMaxPeers));
         } else {
             UE_LOGW("[B05-7] host failed to load event_fleshRain_C");
         }
-        g_m7hSpawned = true;
+        if (!g_m7hSpawned) {
+            UE_LOGE("[B05-7] host DONE FAIL (no live rain event)");
+            g_m7hDone = true;
+            return;
+        }
         g_m7hAt = now;
         return;
     }
@@ -910,6 +1036,7 @@ void Tick(coop::net::Session& session) {
         if (isHost) TickMode4Host(session);
         else        TickMode4Client(session);
     } else if (mode == 5) {
+        InspectMovement(isHost);
         if (isHost) TickMode5Host(session);
         else        TickMode5Client();
     } else if (mode == 6) {

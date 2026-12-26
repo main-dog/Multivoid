@@ -14,6 +14,10 @@
 #include "coop/player/roster.h"
 #include "coop/session/player_handshake.h"
 #include "ue_wrap/actors/container_inventory.h"
+#include "ue_wrap/actors/inventory.h"
+#include "ue_wrap/actors/player_record.h"
+#include "ue_wrap/actors/prop_record.h"
+#include "ue_wrap/engine/engine_pawn.h"
 #include "ue_wrap/actors/prop_gather.h"
 #include "ue_wrap/core/asset_load.h"
 #include "ue_wrap/core/log.h"
@@ -106,6 +110,17 @@ struct State {
     bool forced = false;
 };
 State g;
+
+bool Snapshot(const char* leg) {
+    std::vector<uint8_t> bytes;
+    void* me = coop::players::Registry::Get().Local();
+    if (!me || !ue_wrap::player_record::InventoryBytes(me, bytes) || bytes.empty()) return false;
+    const int items = ue_wrap::inventory::LivePersonalStoreCount();
+    if (items <= 0) return false;
+    UE_LOGI("%s %s items=%d bytes=%zu hash=%s", kTag, leg, items, bytes.size(),
+            Hex(coop::blob_chunks::Fnv64(bytes)).c_str());
+    return true;
+}
 
 void Verdict(bool pass, const std::string& why) {
     UE_LOGI("%s client %s -- %s", kTag, pass ? "PASS" : "FAIL", why.c_str());
@@ -245,6 +260,7 @@ void ClientTick(const std::string& want) {
     case Step::WaitHost: {
         std::string rest;
         if (PAD::HostSaid("pfill stored " + Hex(g.judged.recordHash), &rest)) {
+            if (!Snapshot("before")) { Verdict(false, "unreadable filled inventory"); return; }
             Verdict(true, std::to_string(g.taken) + " x '" + Narrow(g.item) + "' (volume " + std::to_string(g.volume) +
                           ") filled the inventory; the profile went as " + std::to_string(g.judged.wireBytes) +
                           " wire bytes (record " + std::to_string(g.judged.recordBytes) + ", ceiling " +
@@ -258,12 +274,104 @@ void ClientTick(const std::string& want) {
     }
 }
 
+namespace CI = ue_wrap::container_inventory;
+namespace II = ue_wrap::inventory_item;
+constexpr auto kPack = L"/Game/objects/prop_backpack.prop_backpack_C";
+constexpr auto kLeaf = L"/Game/objects/prop_fishSteak_10.prop_fishSteak_10_C";
+
+// Soft class names are FNames and can retain different casing on each peer.
+bool IsPath(const II::Item& it, const wchar_t* path) {
+    return _wcsicmp(it.classPath.c_str(), path) == 0;
+}
+
+// Inspect a copy of each record through the game's own load path. The original
+// must stay in the player inventory for the next profile send.
+bool Unpack(const II::Item& item, const ue_wrap::FVector& at, II::Item& child) {
+    UE_LOGI("[BAG-TEST] inspecting %ls amount=%u bytes=%zu", II::ClassLeaf(item).c_str(),
+            static_cast<unsigned>(item.amount), item.actorData.size());
+    if (!IsPath(item, kPack) || item.amount != 1 || item.actorData.empty()) return false;
+    void* cls = ue_wrap::asset_load::LoadObjectByPath(kPack);
+    void* copy = cls ? E::SpawnActor(cls, at) : nullptr;
+    if (!copy) return false;
+    std::vector<II::Item> rows;
+    const bool ok = ue_wrap::prop_record::Apply(copy, item.actorData)
+        && CI::ReadContents(CI::InventoryOf(copy), rows, 4096);
+    if (!E::DestroyActor(copy) || !ok) return false;
+    rows.erase(std::remove_if(rows.begin(), rows.end(), II::IsEmpty), rows.end());
+    UE_LOGI("[BAG-TEST] unpack bytes=%zu children=%zu", item.actorData.size(), rows.size());
+    if (rows.size() != 1) return false;
+    child = std::move(rows.front());
+    return true;
+}
+
+const char* Nested(coop::net::Session* session, bool seed) {
+    void* me = coop::players::Registry::Get().Local();
+    ue_wrap::FVector at{};
+    if (!me || !E::TryGetActorLocation(me, at)) return "FAIL player";
+    at.Z += kLiftCm;
+    const auto initial = ue_wrap::inventory::LivePersonalStoreCount();
+    if (seed) {
+        void* bag = ue_wrap::asset_load::LoadObjectByPath(kPack);
+        void* food = ue_wrap::asset_load::LoadObjectByPath(kLeaf);
+        if (!bag || !food) return "FAIL classes";
+        void* inner = E::SpawnActor(bag, at);
+        void* outer = E::SpawnActor(bag, at);
+        void* steak = E::SpawnActor(food, at);
+        if (!inner || !outer || !steak) return "FAIL spawn";
+        if (!CI::AddItemAsObject(CI::InventoryOf(inner), steak)) return "FAIL leaf put";
+        if (!CI::AddItemAsObject(CI::InventoryOf(outer), inner)) return "FAIL inner put";
+        bool taken = false;
+        if (!E::CallMainPlayerAddObjectToInventory(me, outer, taken) || !taken) return "FAIL outer put";
+        if (initial < 0 || ue_wrap::inventory::LivePersonalStoreCount() != initial + 1) return "FAIL count";
+    }
+    std::vector<II::Item> rows, bar;
+    if (!ue_wrap::inventory::ReadLiveItems(&bar, &rows)) return "FAIL read";
+    rows.insert(rows.end(), bar.begin(), bar.end());
+    II::Item root, inner, leaf;
+    int roots = 0;
+    for (const auto& it : rows) {
+        if (IsPath(it, kPack)) { root = it; ++roots; }
+        if (IsPath(it, kLeaf)) return "FAIL loose leaf";
+    }
+    UE_LOGI("[BAG-TEST] initial=%d roots=%d", initial, roots);
+    if (!seed && roots == 0 && initial >= 0) return "ABSENT";
+    if (roots != 1 || !Unpack(root, at, inner)) return "FAIL outer";
+    if (!Unpack(inner, at, leaf)) return "FAIL inner";
+    UE_LOGI("[BAG-TEST] leaf %ls amount=%u", II::ClassLeaf(leaf).c_str(), static_cast<unsigned>(leaf.amount));
+    if (!IsPath(leaf, kLeaf) || leaf.amount != 1) return "FAIL leaf";
+    if (!Snapshot(seed ? "before" : "after")) return "FAIL snapshot";
+    UE_LOGI("[BAG-TEST] backpack=%s backpack=%s fishsteak=%s count=1",
+        Hex(coop::blob_chunks::Fnv64(root.actorData)).c_str(),
+        Hex(coop::blob_chunks::Fnv64(inner.actorData)).c_str(),
+        Hex(coop::blob_chunks::Fnv64(leaf.actorData)).c_str());
+    if (seed && !PIS::SendProfileNow(session)) return "FAIL send";
+    return seed ? "SAVED" : "RESTORED";
+}
+
 }  // namespace
 
 void Tick(coop::net::Session* session) {
     static const std::string s_val = coop::config::ReadEnv("VOTVCOOP_PROFILE_FILL_DRILL");
     if (s_val.empty() || s_val == "0" || !session) return;   // `0` is how a rig's second life says: no fill, only the join's apply
     if (coop::roster::LocalIsHost()) { HostTick(); return; }
+    if (s_val == "nested" || s_val == "inspect") {
+        if (g.step == Step::Done || !PAD::OwnJoinOver()) return;
+        if (!g.armAt) g.armAt = PAD::NowMs();
+        if (PAD::NowMs() - g.armAt < 10000) return;
+        g.step = Step::Done;
+        const char* result = Nested(session, s_val == "nested");
+        UE_LOGI("[BAG-TEST] %s", result);
+        return;
+    }
+    if (s_val == "read") {
+        if (g.step == Step::Done || !PAD::OwnJoinOver()) return;
+        if (!g.armAt) g.armAt = PAD::NowMs();
+        if (PAD::NowMs() - g.armAt < 8000) return;
+        const bool ok = Snapshot("after");
+        UE_LOGI("%s client REJOIN %s", kTag, ok ? "sampled" : "FAIL");
+        g.step = Step::Done;
+        return;
+    }
     ClientTick(s_val);
 }
 

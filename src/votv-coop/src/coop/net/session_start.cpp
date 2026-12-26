@@ -584,6 +584,37 @@ void Session::DoStop_() {
             peer_admission::HostForgetPending(i);
             if (h != 0) EndPendingSocket(h, EndReason::HostStopped, "session stop");
         }
+        // CloseListenSocket destroys all of its children, including connections
+        // still lingering on reliable ACKs. Give pending writes a shared, bounded
+        // drain window *before* closing. Never leave the host's close reason
+        // behind queued gameplay data when the listener is about to go away.
+        if (cfg_.role == Role::Host) {
+            for (auto& peer : peerConns_) {
+                const auto h = peer.load();
+                if (h) sockets->FlushMessagesOnConnection(h);
+            }
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+            for (;;) {
+                bool waiting = false;
+                for (auto& peer : peerConns_) {
+                    const auto h = peer.load();
+                    SteamNetConnectionRealTimeStatus_t status{};
+                    if (h && sockets->GetConnectionRealTimeStatus(h, &status, 0, nullptr) == k_EResultOK &&
+                        (status.m_cbPendingReliable || status.m_cbSentUnackedReliable)) {
+                        waiting = true;
+                        break;
+                    }
+                }
+                if (!waiting) break;
+                if (std::chrono::steady_clock::now() >= until) {
+                    UE_LOGW("net: host stopping with outstanding reliable data; sending close now");
+                    break;
+                }
+                if (signaling_) signaling_->Poll();
+                sockets->RunCallbacks();
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
         for (int i = 0; i < kMaxPeers; ++i) {
             // GEN: clear -- session teardown empties every slot. A Session sits stopped between
             // Stop and the next Start, and a generation left live across that window would read
@@ -601,7 +632,7 @@ void Session::DoStop_() {
                                          ToTransportEnd(cfg_.role == Role::Host
                                                             ? EndReason::HostStopped
                                                             : EndReason::LeftSession),
-                                         "session stop", true);
+                                         "session stop", /*bEnableLinger=*/cfg_.role != Role::Host);
             }
         }
         for (int i = 0; i < 20; ++i) {

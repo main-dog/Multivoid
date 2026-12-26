@@ -316,20 +316,28 @@ void HostTick(coop::net::Session& s) {
         if (!s.IsSlotWorldReady(in.slot) || !body || !E::TryGetActorLocation(body, by)) continue;
         const float dx = in.p.loc[0] - by.X, dy = in.p.loc[1] - by.Y, dz = in.p.loc[2] - by.Z;
         const GS::Spill sp = FromWire(in.p);
-        if (in.p.process == kGone) {   // the client wiped the host's spill away: the host's goes, and its end says so
-            void* d = GS::FindSpill(sp.className, sp.location, kSameSpotCm);
-            if (d && dx * dx + dy * dy + dz * dz <= kReachCm * kReachCm) {
-                E::DestroyActor(d);
-                UE_LOGI("spill: slot %d wiped a %ls away -- gone on the host", in.slot, sp.className.c_str());
-            }
-            continue;
-        }
-        if (dx * dx + dy * dy + dz * dz > kReachCm * kReachCm ||
+        if (!(dx * dx + dy * dy + dz * dz <= kReachCm * kReachCm) ||
             !coop::spill_policy::IsAllowedSpillClass(sp.className) ||
             !GS::IsDecalClass(ue_wrap::object_index::ClassByName(sp.className.c_str()))) {
             ++g_refused;
             if (ShouldLogRefusal(in.slot))
                 UE_LOGW("spill: slot %d's %ls refused (class or reach)", in.slot, sp.className.c_str());
+            continue;
+        }
+        if (in.p.process == kGone) {
+            // Only a live mark sent by this host can be wiped by a guest.
+            // Match the position we published, never an arbitrary nearby actor.
+            for (const auto& mark : g_spills) {
+                if (coop::net::StringFromWireKey(mark.p.cls) != sp.className) continue;
+                const float x = mark.p.loc[0] - in.p.loc[0], y = mark.p.loc[1] - in.p.loc[1],
+                            z = mark.p.loc[2] - in.p.loc[2];
+                if (x * x + y * y + z * z > kSameSpotCm * kSameSpotCm) continue;
+                if (void* d = mark.decal.Get()) {
+                    E::DestroyActor(d);
+                    UE_LOGI("spill: slot %d wiped a %ls away -- gone on the host", in.slot, sp.className.c_str());
+                    break;
+                }
+            }
             continue;
         }
         void* d = GS::SpawnSpill(sp);
@@ -403,6 +411,7 @@ void ClientTick(coop::net::Session& s) {
     inbox.swap(g_inbox);
     for (const Payload& p : inbox) {
         const GS::Spill sp = FromWire(p);
+        if (!coop::spill_policy::IsAllowedSpillClass(sp.className)) continue;
         void* here = GS::FindSpill(sp.className, sp.location, kSameSpotCm);
         if (p.process == kGone) {
             for (auto it = g_copies.begin(); it != g_copies.end();) it = it->decal.Is(here) ? g_copies.erase(it) : std::next(it);
@@ -487,7 +496,8 @@ void OnIntent(int senderSlot, const coop::net::SpillPayload& p) {
             UE_LOGW("spill: slot %d intent rate-limited", senderSlot);
         return;
     }
-    if (!Valid(p) || g_intents.size() >= kCap) {
+    if (!Valid(p) || g_intents.size() >= kCap ||
+        !coop::spill_policy::IsAllowedSpillClass(coop::net::StringFromWireKey(p.cls))) {
         ++g_refused;
         return;
     }

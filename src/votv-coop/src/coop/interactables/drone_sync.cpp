@@ -49,6 +49,7 @@ struct DroneMirror {
     coop::LerpWindow window;
     int      interpWindowMs = kDefaultInterpWindowMs;
     uint64_t lastPacketMs   = 0;
+    uint64_t nextGateCheckMs = 0;
     FVector curPos{}, tgtPos{}, errPos{};
     float   curPitch = 0.f, tgtPitch = 0.f, errPitch = 0.f;
     float   curYaw   = 0.f, tgtYaw   = 0.f, errYaw   = 0.f;
@@ -186,21 +187,22 @@ void Install(coop::net::Session* session) {
 
 namespace {
 
-void EnsureClientSuppressed(void* drone) {
-    if (!drone || g_m.suppressedDrone.Is(drone)) return;
-    if (!D::FreezeMirror(drone)) return;  // retry next tick until both tick and physics are frozen
+bool EnsureClientSuppressed(void* drone) {
+    if (!drone) return false;
+    if (g_m.suppressedDrone.Is(drone)) return true;
+    if (!D::FreezeMirror(drone)) return false;
     g_m.hasPose = false;
     g_m.dirty = false;
     g_m.haveStateBits = false;
     g_m.window.Close();
     g_m.suppressedDrone.Set(drone);
     UE_LOGI("drone_sync: CLIENT froze mirror tick+physics on drone %p", drone);
+    return true;
 }
 
 // One word of the host's onto this peer's drone: the pose into the interpolation, then the FX and gate
 // state. Game thread.
 void ApplyState(void* drone, const coop::net::DroneStatePayload& payload) {
-    EnsureClientSuppressed(drone);
     SetTarget(g_m, payload, /*snap*/ payload.adopt != 0);
     // FX mirror: the suppressed tick kills the rotor-dust particle and the delivery alarm cue, so
     // replay them off the synced state the host packs in FillPayload -- the dust as a per-packet
@@ -216,6 +218,7 @@ void ApplyState(void* drone, const coop::net::DroneStatePayload& payload) {
     // Interaction gate: write canTakeOff (THE gate) + hasSack (option prerequisite) onto the mirror so
     // a parked drone is interactable instead of "in motion" (the suppressed tick never sets them).
     D::WriteGateFields(drone, canTakeOff, hasSack);
+    g_m.nextGateCheckMs = NowMs() + 250;
     if (!D::WriteLeaveAfter5min(drone, leaveAfter5min) && !g_m.leaveWriteWarned) {
         g_m.leaveWriteWarned = true;
         UE_LOGW("drone_sync: the host's leave timer could not be written onto this copy's drone");
@@ -264,7 +267,7 @@ void OnReliable(const coop::net::DroneStatePayload& payload) {
     // fields -- would not come again until the next flight.
     g_m.hostActive = payload.active ? 1 : 0;
     void* drone = D::EnsureResolved() ? D::Find() : nullptr;
-    if (!drone) {
+    if (!EnsureClientSuppressed(drone)) {
         g_m.pending = payload;
         g_m.hasPending = true;
         return;
@@ -332,10 +335,16 @@ void Tick() {
         // CLIENT: the drone is ALWAYS a mirror -- suppress its own flight tick once, take a word that
         // waited for the drone to resolve, then drive the interp toward the last streamed pose (no-op
         // when frozen at target between packets).
-        EnsureClientSuppressed(drone);
+        if (!EnsureClientSuppressed(drone)) return;
         if (g_m.hasPending) {
             g_m.hasPending = false;
             ApplyState(drone, g_m.pending);
+        } else if (g_m.haveStateBits && NowMs() >= g_m.nextGateCheckMs) {
+            // Parked drones stop streaming. A late sack component or a local
+            // visibility reset must converge without replaying the arrival cue.
+            D::WriteGateFields(drone, (g_m.lastStateBits & D::kFxArrived) != 0,
+                               (g_m.lastStateBits & D::kFxHasSack) != 0);
+            g_m.nextGateCheckMs = NowMs() + 250;
         }
         if (g_m.hasPose) { AdvanceInterp(g_m); ApplyMirror(drone, g_m); }
     }

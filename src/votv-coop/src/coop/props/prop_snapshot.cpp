@@ -24,6 +24,7 @@
 #include "coop/save/join_window_baseline.h"  // TryGetPileXform / ClumpXform, the join snapshot's match key
 #include "coop/props/trash_channel.h"  // ExpressClumpGeneration, behind a clump's row
 #include "coop/net/snapshot_send_scope.h"  // SnapshotBegin and each drained prop pass the slot's join gate
+#include "coop/dev/container_join_drill.h"
 #include "coop/props/snapshot_census.h"  // the per-class completeness census on SnapshotComplete
 #include "coop/dev/eid_lifetime_trace.h"  // read-only: capture-eid vs wire-eid
 #include "coop/dev/force_overdestroy_test.h"  // dev only: inject the over-destroy to prove the floor
@@ -205,6 +206,7 @@ void StartEnumerationFor(int peerSlot) {
         b.propTotal = static_cast<uint32_t>(g_snapshotCandidates.size());
         coop::net::SnapshotSendScope scope(peerSlot);  // the bracket opens ahead of the slot's held sends
         s->SendReliableToSlot(peerSlot, coop::net::ReliableKind::SnapshotBegin, &b, sizeof(b));
+        coop::dev::container_join_drill::SnapshotStarted(peerSlot);
     }
 }
 

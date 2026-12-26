@@ -123,6 +123,11 @@ void TestSpillPolicy() {
     using namespace coop::spill_policy;
 
     Check(IsAllowedSpillClass(L"grime_blood_C"), "allows grime_blood_C");
+    Check(IsAllowedSpillClass(L"grime_coffee_C"), "coffee from a held cup");
+    Check(IsAllowedSpillClass(L"grime_gasoline_C"), "fuel spill");
+    Check(!IsAllowedSpillClass(L"grime_fallenLeaves_C"), "leaves are not liquid");
+    Check(!IsAllowedSpillClass(L"grime_dusty_C"), "dust is not liquid");
+    Check(!IsAllowedSpillClass(L"grime_unknown_C"), "unlisted decals are not spills");
     Check(IsAllowedSpillClass(L"grime_beer_C"), "allows grime_beer_C");
     Check(!IsAllowedSpillClass(L"prop_c4_C"), "blocks non-grime class");
     Check(!IsAllowedSpillClass(L"grime_arirGraffiti_C"), "blocks graffiti decal");

@@ -3,7 +3,11 @@
 //   1 = two full round-trips (untitled_1 <-> sl_caves) + unauthorized loadLevel("untitled_1") test
 //   2 = cross-map profile reconnect (main -> caves -> main)
 //   3 = mid-travel join (host triggers sl_caves while client is still loading untitled_1)
-// Inert unless VOTVCOOP_B05_DRILL is 1, 2, or 3.
+//   4 = same-map reconnect, puppet rejection, cave rescue and Insomniac cleanup
+//   5 = backrooms recovery and last guest leaving the caves
+//   6 = game-driven endings followed by a guest's menu exit
+//   7 = join under event load
+// Inert unless VOTVCOOP_B05_DRILL is 1 through 7.
 
 #pragma once
 

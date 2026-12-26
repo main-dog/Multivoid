@@ -19,6 +19,7 @@
 #include "coop/config/config.h"
 #include "coop/config/config_registry.h"
 #include "coop/dev/container_route_census.h"  // the census counts the slices a route sends
+#include "coop/dev/container_join_drill.h"
 #include "coop/element/bind_wait.h"
 #include "coop/element/registry.h"
 #include "coop/net/blob_chunks.h"
@@ -224,6 +225,14 @@ Ingest ParseAndApply(const std::vector<uint8_t>& blob, uint32_t& outEid, uint8_t
     }
     const uint64_t contentHash = cw::RecordsHash(outEid, recs);
     const Ingest outcome = ApplyContents(outEid, recs, contentHash);
+    if (coop::dev::container_join_drill::BurstsEnabled() && senderSlot == 0 &&
+        (src == cb::Source::Arrival || outcome == Ingest::Applied)) {
+        UE_LOGI("[BURST] %s eid=%u hash=%016llx bracket=%d result=%s",
+                src == cb::Source::Arrival ? "arrival" : "replay", outEid,
+                static_cast<unsigned long long>(contentHash), pk::InJoinBracket(),
+                outcome == Ingest::Applied ? "applied" : outcome == Ingest::NoActor ? "unbound" :
+                outcome == Ingest::Park ? "park" : "handled");
+    }
     // Host, a client's birth applied. the sent baseline keeps the host's own drain from re-broadcasting
     // the identical slice back the long way round.
     if (outcome == Ingest::Applied && IsHost() && senderSlot != 0) {
@@ -431,6 +440,7 @@ void QueueConnectBroadcastForSlot(int peerSlot) {
     WalkWorldContainers([&](uint32_t eid, void* actor, void* inv) {
         // A transfer in progress reaches the joiner with the fan-out that completes it.
         if (cb::Awaited(actor, 0)) return;
+        if (coop::dev::container_join_drill::AlreadySeededForTest(peerSlot, eid)) return;
         if (internal::BroadcastContainer(s, eid, inv, peerSlot, /*force=*/true)) {
             ++sent;
             Touch(eid);

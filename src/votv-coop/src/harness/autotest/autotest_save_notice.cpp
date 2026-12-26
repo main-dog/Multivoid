@@ -9,6 +9,14 @@
 
 #include "harness/autotest.h"
 #include "harness/autotest/peer_signal.h"
+#include "coop/config/config.h"
+#include "coop/element/registry.h"
+#include "coop/props/prop_element_tracker.h"
+#include "coop/props/save_identity_bind.h"
+#include "coop/session/join_progress.h"
+#include "ue_wrap/actors/prop.h"
+#include "ue_wrap/engine/engine.h"
+#include "ue_wrap/engine/engine_attach.h"
 
 #include "coop/player/players_registry.h"
 #include "coop/player/remote_player.h"
@@ -28,6 +36,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 namespace harness::autotest {
 namespace {
@@ -122,8 +131,100 @@ bool ParsePair(const std::string& text, uint32_t& ok, uint32_t& failed) {
     return true;
 }
 
+namespace E = ue_wrap::engine;
+namespace P = ue_wrap::prop;
+namespace Tracker = coop::prop_element_tracker;
+
+// Same class and chip type, both inside each other's 1 cm bind radius.
+// Binary-exact grid coordinates keep the two save locations distinguishable.
+constexpr ue_wrap::FVector kTwinAt{-37500.f, 69975.f, 6380.f};
+
+bool IsKeyless(void* a) {
+    const auto key = P::GetInteractableKeyString(a);
+    return key.empty() || key == L"None";
+}
+
+bool Twins(bool seed, bool client, const char* leg) {
+    if (coop::save_identity_bind::IsEnabled()) {
+        UE_LOGW("[TWINS] sidecar enabled, cannot test default binding");
+        return false;
+    }
+    auto& reg = coop::element::Registry::Get();
+    std::vector<void*> piles;
+    for (void* a : R::FindObjectsByClass(L"actorChipPile_C")) {
+        if (a && R::IsLive(a) && !R::NameStartsWith(R::NameOf(a), L"Default__") && P::IsChipPile(a))
+            piles.push_back(a);
+    }
+    if (seed) {
+        void* first[256]{};
+        void* chosen[2]{};
+        for (void* a : piles) {
+            if (!Tracker::GetPropElementIdForActor(a) || !IsKeyless(a)) continue;
+            auto& one = first[P::GetChipType(a)];
+            if (one && one != a && R::ClassOf(a) == R::ClassOf(one)) {
+                chosen[0] = one;
+                chosen[1] = a;
+                break;
+            }
+            one = a;
+        }
+        if (!chosen[1]) {
+            UE_LOGW("[TWINS] no eligible pair among %zu piles", piles.size());
+            return false;
+        }
+        for (int i = 0; i < 2; ++i) {
+            auto loc = kTwinAt;
+            loc.X += 0.5f * i;
+            E::SetActorRootMovable(chosen[i]);
+            if (!E::SetActorLocation(chosen[i], loc)) return false;
+        }
+    }
+    void* found[2]{};
+    int count = 0;
+    for (void* a : piles) {
+        ue_wrap::FVector loc{};
+        if (!E::TryGetActorLocation(a, loc)) continue;
+        const float dx = loc.X - kTwinAt.X, dy = loc.Y - kTwinAt.Y, dz = loc.Z - kTwinAt.Z;
+        if (!(dx*dx + dy*dy + dz*dz <= 4.f)) continue;
+        ++count;
+        const int slot = dx == 0.f ? 0 : dx == 0.5f ? 1 : -1;
+        const auto eid = reg.EidForActor(a);
+        const bool native = Tracker::IsBoundMirrorNative(a);
+        const bool keyless = IsKeyless(a);
+        UE_LOGI("[TWINS] %s slot=%d pos=%.4f,%.4f,%.4f chip=%u eid=%u keyless=%d native=%d",
+                leg, slot, loc.X, loc.Y, loc.Z, static_cast<unsigned>(P::GetChipType(a)),
+                static_cast<unsigned>(eid), keyless, native);
+        if (slot < 0 || dy != 0.f || dz != 0.f || !keyless || !eid || (client && !native)) continue;
+        auto* row = reg.Get(eid);
+        if (!row || row->GetActor() != a || !R::IsLiveByIndex(a, row->GetInternalIdx())) continue;
+        found[slot] = a;
+    }
+    UE_LOGI("[TWINS] %s nearby=%d total=%zu", leg, count, piles.size());
+    return count == 2 && found[0] && found[1] && reg.EidForActor(found[0]) != reg.EidForActor(found[1])
+        && P::GetChipType(found[0]) == P::GetChipType(found[1]) && R::ClassOf(found[0]) == R::ClassOf(found[1]);
+}
+
+bool CheckTwins(bool seed, bool client, const char* leg) {
+    bool ok = false;
+    OnGameThread([&] { ok = Twins(seed, client, leg); });
+    UE_LOGI("[TWINS] %s %s", leg, ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 void RunHost() {
     if (!Await("client_ready")) return;
+    const auto twins = coop::config::ReadEnv("VOTVCOOP_KEYLESS_TWINS");
+    if (twins == "inspect") {
+        CheckTwins(false, false, "host");
+        Mark("inspected");
+        UE_LOGI("save-drill: DONE");
+        return;
+    }
+    if (twins == "seed" && !CheckTwins(true, false, "seed")) {
+        Mark("host_done", "0 0");
+        UE_LOGI("save-drill: DONE");
+        return;
+    }
     if (!Save("1-no-event", false)) return;
     SetEvent(true);
     if (!WaitEventState(true)) return;
@@ -132,6 +233,7 @@ void RunHost() {
     SetEvent(false);
     if (!WaitEventState(false)) return;
     if (!Save("4-no-event-again", false)) return;
+    if (twins == "seed") CheckTwins(false, false, "saved");
     const auto host = ReadCounts();
     Mark("host_done", std::to_string(host.savedOk) + " " + std::to_string(host.savedFailed));
     std::string heardText;
@@ -164,6 +266,19 @@ void RunClient() {
             return have;
         }))
         return;
+    if (coop::config::ReadEnv("VOTVCOOP_KEYLESS_TWINS") == "inspect") {
+        Mark("client_ready");
+        if (!Await("inspected")) return;
+        // A first remote pose can precede the pile snapshot by several seconds.
+        if (!WaitFor("the join snapshot", 60, [] {
+            return coop::join_progress::CurrentPhase() == coop::join_progress::Phase::Idle;
+        })) return;
+        CheckTwins(false, true, "guest");
+        ::Sleep(6000);
+        CheckTwins(false, true, "settled");
+        UE_LOGI("save-drill: DONE");
+        return;
+    }
     Mark("client_ready");
     std::string hostText;
     if (!AwaitText("host_done", hostText)) return;

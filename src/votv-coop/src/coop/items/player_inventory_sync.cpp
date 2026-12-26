@@ -209,7 +209,8 @@ void ClientStreamTick(coop::net::Session* s) {
     const Clock::time_point now = Clock::now();
     if (now - g_lastPoll < kClientPoll) return;
     g_lastPoll = now;
-    if (!g_profileApplied) return;  // this world holds no profile of ours to report
+    // The first local pawn may still stand at the host's temporary load pose.
+    if (!g_profileApplied || g_joinSpawn.kind == JoinPlacement::ProfilePose) return;
     void* const pawn = coop::players::Registry::Get().Local();
     std::vector<uint8_t> items;
     if (!pawn || !ue_wrap::player_record::InventoryBytes(pawn, items)) return;  // world not up yet
@@ -480,7 +481,7 @@ void Tick() {
 }
 
 bool SendProfileNow(coop::net::Session* s) {
-    if (!s || !s->connected() || !g_profileApplied) return false;
+    if (!s || !s->connected() || !g_profileApplied || g_joinSpawn.kind == JoinPlacement::ProfilePose) return false;
     void* const pawn = coop::players::Registry::Get().Local();
     std::vector<uint8_t> items;
     if (!pawn || !ue_wrap::player_record::InventoryBytes(pawn, items)) return false;

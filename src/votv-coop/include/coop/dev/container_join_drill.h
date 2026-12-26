@@ -11,9 +11,18 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace coop::net { class Session; }
 
 namespace coop::dev::container_join_drill {
+
+// Opt-in VOTVCOOP_CONTAINER_BURSTS=1 with the join drill. Destructive to
+// the isolated fixture: two updates per container before its snapshot spawn.
+bool BurstsEnabled();
+void SnapshotStarted(int slot);
+// In "isolated" mode the ordinary seed must not mask a broken park replay.
+bool AlreadySeededForTest(int slot, uint32_t eid);
 
 // Once per pump tick; a latched bool read when off.
 void Tick(coop::net::Session* session);
